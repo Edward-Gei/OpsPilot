@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request, UploadFile
 from fastapi.responses import Response
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import audit
 from app.core.deps import DbSession, get_client_ip, require_perm
@@ -322,6 +323,18 @@ async def list_apps(
     })
 
 
+async def _app_association_detail(session: AsyncSession, actor_id: int, req: AppUpsertRequest) -> dict:
+    """仅检查显式提交的跨模块关联写权限，供创建和编辑共用。"""
+    association_fields = {"config_file_ids", "ticket_template_ids", "database_instance_ids"} & req.model_fields_set
+    if association_fields:
+        perms = await rbac_service.get_user_perms(session, actor_id)
+        for field, perm in (("config_file_ids", "config:write"), ("ticket_template_ids", "template:write"),
+                            ("database_instance_ids", "database:write")):
+            if field in association_fields and perm not in perms:
+                raise BizError(Errors.NO_PERM, f"缺少权限: {perm}", 403)
+    return {field: getattr(req, field) for field in association_fields}
+
+
 @router.post("/apps", summary="新增应用")
 async def create_app(
     req: AppUpsertRequest,
@@ -329,15 +342,17 @@ async def create_app(
     session: DbSession,
     actor: User = Depends(require_perm("cmdb:write")),
 ) -> dict:
-    """新增应用并关联主机；应用名唯一（APP-02）。"""
+    """新增应用并绑定显式提交的关联；应用名唯一（APP-02）。"""
+    association_detail = await _app_association_detail(session, actor.id, req)
     app = await cmdb_service.create_app(
         session, created_by=actor.id, host_ids=req.host_ids,
-        **req.model_dump(exclude={"host_ids"}),
+        **association_detail,
+        **req.model_dump(exclude={"host_ids", "config_file_ids", "ticket_template_ids", "database_instance_ids"}),
     )
     audit.log(module="cmdb", action="app.create", actor_id=actor.id, actor_name=actor.username,
               source_ip=get_client_ip(request), target_type="app",
               target_id=str(app.id), target_name=app.name,
-              detail={"host_ids": req.host_ids})
+              detail={"host_ids": req.host_ids, **association_detail})
     return ok({"id": app.id})
 
 
@@ -367,18 +382,11 @@ async def update_app(
     actor: User = Depends(require_perm("cmdb:write")),
 ) -> dict:
     """编辑应用；变更跨模块关联时检查对应写权限。"""
-    association_fields = {"config_file_ids", "ticket_template_ids", "database_instance_ids"} & req.model_fields_set
-    if association_fields:
-        perms = await rbac_service.get_user_perms(session, actor.id)
-        for field, perm in (("config_file_ids", "config:write"), ("ticket_template_ids", "template:write"),
-                            ("database_instance_ids", "database:write")):
-            if field in association_fields and perm not in perms:
-                raise BizError(Errors.NO_PERM, f"缺少权限: {perm}", 403)
+    association_detail = await _app_association_detail(session, actor.id, req)
     app = await cmdb_service.update_app(session, app_id, host_ids=req.host_ids,
         config_file_ids=req.config_file_ids, ticket_template_ids=req.ticket_template_ids,
         database_instance_ids=req.database_instance_ids,
         **req.model_dump(exclude={"host_ids", "config_file_ids", "ticket_template_ids", "database_instance_ids"}))
-    association_detail = {field: getattr(req, field) for field in association_fields}
     audit.log(module="cmdb", action="app.update", actor_id=actor.id, actor_name=actor.username,
               source_ip=get_client_ip(request), target_type="app",
               target_id=str(app.id), target_name=app.name,

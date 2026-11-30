@@ -34,7 +34,7 @@ const driftOpen = ref(false)
 const task = ref<api.ConfigTask | null>(null)
 const syncStarting = ref(false)
 const publishStartingId = ref<number | null>(null)
-const busy = ref(false)
+const busyAction = ref<'save' | 'submit' | null>(null)
 const previewOpen = ref(false)
 const previewVersion = ref<api.ConfigVersion | null>(null)
 const previewComparison = ref<api.ConfigVersionComparison | null>(null)
@@ -111,12 +111,12 @@ async function loadDraft(existingOnly = false) {
   draftSaved.value = draft.id !== null
 }
 async function saveDraft() {
-  busy.value = true
+  busyAction.value = 'save'
   try { await api.saveDraft(fileId.value, draftContent.value); draftDirty.value = false; draftSaved.value = true; message.success('草稿已保存') }
-  finally { busy.value = false }
+  finally { busyAction.value = null }
 }
 async function submit() {
-  busy.value = true
+  busyAction.value = 'submit'
   try {
     if (draftDirty.value) await api.saveDraft(fileId.value, draftContent.value)
     await api.submitCandidate(fileId.value)
@@ -126,7 +126,7 @@ async function submit() {
     draftSaved.value = false
     await load()
     activeTab.value = 'versions'
-  } finally { busy.value = false }
+  } finally { busyAction.value = null }
 }
 async function discard() {
   await api.discardDraft(fileId.value)
@@ -245,8 +245,8 @@ watch(canEdit, (editing) => {
             :message="draftDirty ? '内容有修改，尚未保存' : '存在已保存草稿，尚未发布到远端'" />
           <ConfigContentEditor :model-value="draftContent" :format="file.content_format" :masked="!canReadSecret" :can-read-secret="canReadSecret"
             @update:model-value="draftContent = $event; draftDirty = true" />
-          <a-space class="draft-actions"><a-button class="op-btn-green" :loading="busy" @click="saveDraft"><template #icon><SaveOutlined /></template>保存草稿</a-button>
-            <a-button type="primary" :loading="busy" @click="submit"><template #icon><SendOutlined /></template>提交审批</a-button>
+          <a-space class="draft-actions"><a-button class="op-btn-green" :loading="busyAction === 'save'" :disabled="busyAction !== null && busyAction !== 'save'" @click="saveDraft"><template #icon><SaveOutlined /></template>保存草稿</a-button>
+            <a-button type="primary" :loading="busyAction === 'submit'" :disabled="busyAction !== null && busyAction !== 'submit'" @click="submit"><template #icon><SendOutlined /></template>提交审批</a-button>
             <a-popconfirm title="确认丢弃草稿？" @confirm="discard"><a-button class="op-btn-orange"><DeleteOutlined />丢弃草稿</a-button></a-popconfirm></a-space>
         </template>
       </a-tab-pane>

@@ -4,6 +4,8 @@ from sqlalchemy import delete, select
 
 from app.models.application_config import ConfigFile, ConfigPlatformInstance
 from app.models.auth import Permission, RolePermission, User, UserRole
+from app.models.cmdb import Host
+from app.models.database_management import DatabaseInstance
 from app.services import rbac_service
 from tests.conftest import TEST_PASSWORD_HASH, auth_header, login_for_tokens
 from tests.test_process_template_api import _env, _process_payload
@@ -118,6 +120,77 @@ async def test_app_edit_replaces_clears_and_preserves_config_and_template_links(
     detail = (await client.get(url, headers=admin)).json()["data"]
     assert detail["config_files"] == []
     assert detail["ticket_templates"] == []
+
+
+async def test_app_create_saves_all_associations(client, db_factory, seed):
+    admin, _, _, template_payload = await _setup(client)
+    template = await client.post("/api/v1/templates", headers=admin, json=template_payload)
+    assert template.json()["code"] == 0, template.json()
+    async with db_factory() as session:
+        host = Host(hostname="new-app-host", ip="192.0.2.101", environment="prod")
+        instance = ConfigPlatformInstance(name="新应用配置平台", provider="nacos",
+            base_url="https://nacos.example", credential_id=1)
+        database = DatabaseInstance(name="new-app-db", engine="mysql", environment="prod",
+            host="db.example", port=3306)
+        session.add_all([host, instance, database])
+        await session.flush()
+        config = ConfigFile(name="new-app.yaml", platform_instance_id=instance.id,
+            locator={"namespace": "prod", "group": "DEFAULT_GROUP", "data_id": "new-app.yaml"},
+            locator_key="new-app.yaml", content_format="yaml", approval_role_id=seed["roles"]["ops"],
+            status="active", drift_status="clean")
+        session.add(config)
+        await session.commit()
+        host_id, config_id, database_id = host.id, config.id, database.id
+
+    created = await client.post("/api/v1/cmdb/apps", headers=admin, json={
+        "name": "创建时关联四类", "deploy_type": "docker", "host_ids": [host_id],
+        "config_file_ids": [config_id], "ticket_template_ids": [template.json()["data"]["id"]],
+        "database_instance_ids": [database_id],
+    })
+    assert created.json()["code"] == 0, created.json()
+    detail = (await client.get(f"/api/v1/cmdb/apps/{created.json()['data']['id']}", headers=admin)).json()["data"]
+    assert [host["id"] for host in detail["hosts"]] == [host_id]
+    assert [file["id"] for file in detail["config_files"]] == [config_id]
+    assert [template["id"] for template in detail["ticket_templates"]] == [template.json()["data"]["id"]]
+    assert [database["id"] for database in detail["database_instances"]] == [database_id]
+
+
+@pytest.mark.parametrize("field, value", [
+    ("config_file_ids", [999999]), ("ticket_template_ids", [999999]),
+    ("database_instance_ids", [999999]), ("config_file_ids", [1, 1]),
+    ("ticket_template_ids", None), ("database_instance_ids", [True]),
+])
+async def test_app_create_rejects_invalid_associations_without_app(client, field, value):
+    admin = auth_header(await login_for_tokens(client, "admin"))
+    name = "不应创建无效关联应用"
+    response = await client.post("/api/v1/cmdb/apps", headers=admin, json={
+        "name": name, "deploy_type": "shell", "host_ids": [], field: value,
+    })
+    assert response.json()["code"] != 0
+    listed = (await client.get("/api/v1/cmdb/apps", headers=admin, params={"keyword": name})).json()["data"]
+    assert listed["total"] == 0
+
+
+@pytest.mark.parametrize("perm, field", [
+    ("config:write", "config_file_ids"), ("template:write", "ticket_template_ids"),
+    ("database:write", "database_instance_ids"),
+])
+async def test_app_create_requires_corresponding_write_permission(client, db_factory, seed, perm, field):
+    ops = auth_header(await login_for_tokens(client, "ops1"))
+    async with db_factory() as session:
+        permission_id = (await session.execute(select(Permission.id).where(Permission.code == perm))).scalar_one()
+        await session.execute(delete(RolePermission).where(
+            RolePermission.role_id == seed["roles"]["ops"], RolePermission.permission_id == permission_id,
+        ))
+        await session.commit()
+    await rbac_service.invalidate_user_perms(seed["users"]["ops1"])
+    name = f"越权创建应用-{field}"
+    payload = {"name": name, "deploy_type": "shell", "host_ids": []}
+    denied = await client.post("/api/v1/cmdb/apps", headers=ops, json={**payload, field: []})
+    assert denied.status_code == 403
+    listed = (await client.get("/api/v1/cmdb/apps", headers=ops, params={"keyword": name})).json()["data"]
+    assert listed["total"] == 0
+    assert (await client.post("/api/v1/cmdb/apps", headers=ops, json=payload)).json()["code"] == 0
 
 
 @pytest.mark.parametrize("perm, field", [("config:write", "config_file_ids"),

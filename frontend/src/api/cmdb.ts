@@ -236,6 +236,9 @@ export function createApp(data: {
   cpu_quota?: string
   mem_quota?: string
   host_ids: number[]
+  config_file_ids?: number[]
+  ticket_template_ids?: number[]
+  database_instance_ids?: number[]
 }) {
   return request<{ id: number }>({ url: '/cmdb/apps', method: 'post', data })
 }

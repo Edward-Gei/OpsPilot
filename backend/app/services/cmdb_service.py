@@ -429,15 +429,18 @@ async def _replace_app_hosts(session: AsyncSession, app_id: int, host_ids: list[
 
 
 async def create_app(
-    session: AsyncSession, *, created_by: int, host_ids: list[int], **fields
+    session: AsyncSession, *, created_by: int, host_ids: list[int],
+    config_file_ids: list[int] | None = None, ticket_template_ids: list[int] | None = None,
+    database_instance_ids: list[int] | None = None, **fields
 ) -> Application:
-    """新增应用并建立主机关联。"""
+    """新增应用后复用编辑校验与关联写入，同一请求事务提交。"""
     await _ensure_app_name_unique(session, fields["name"])
-    await _validate_host_ids(session, host_ids)
     app = Application(created_by=created_by, **fields)
     session.add(app)
     await session.flush()
-    await _replace_app_hosts(session, app.id, host_ids)
+    await update_app(session, app.id, host_ids=host_ids,
+        config_file_ids=config_file_ids, ticket_template_ids=ticket_template_ids,
+        database_instance_ids=database_instance_ids)
     return app
 
 

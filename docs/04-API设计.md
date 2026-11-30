@@ -100,13 +100,13 @@
 | --- | --- | --- | --- |
 | GET | `/cmdb/apps` | `cmdb:read` | 应用分页；关键词匹配显示业务列；可用 `app_id` 或已有所属系统名称精确筛选，并支持部署方式、项目类型、所属业务线和服务级别筛选及列排序 |
 | GET | `/cmdb/apps/systems` | `cmdb:read` | 返回去重的已有非空所属系统名称，供应用列表下拉筛选 |
-| POST | `/cmdb/apps` | `cmdb:write` | 创建应用和主机关联 |
+| POST | `/cmdb/apps` | `cmdb:write`；提交 `config_file_ids`、`ticket_template_ids`、`database_instance_ids` 分别另需 `config:write`、`template:write`、`database:write` | 创建应用并关联主机；可选提交配置文件、工单模板和数据库实例 ID 列表，省略表示不绑定，`[]` 表示空关联。显式 `null`、重复、非正整数及不存在的 ID 拒绝；关联目标和应用在同一事务写入 |
 | GET | `/cmdb/apps/{id}` | `cmdb:read` | 应用详情，含关联主机、配置文件元信息、关联工单模板（名称、流程模板、状态）及数据库实例（ID、名称、引擎、启用状态）；不含配置正文、数据库地址或凭据；目标页面另检查对应模块权限 |
 | PUT | `/cmdb/apps/{id}` | `cmdb:write`；提交 `config_file_ids`、`ticket_template_ids`、`database_instance_ids` 分别另需 `config:write`、`template:write`、`database:write` | 编辑应用并全量替换主机关联；请求体省略 `host_ids` 时按默认空列表处理，等同解除全部关联，客户端须回读详情后提交完整列表。后三个可选关联字段分别全量替换配置文件、工单模板和数据库实例关联；省略保留，`[]` 清空，显式 `null`、重复、非正整数及不存在的 ID 拒绝。允许关联已归档配置文件和已停用工单模板；所有校验通过后同事务更新，不修改关联目标字段或实例查询授权 |
 | DELETE | `/cmdb/apps/{id}` | `cmdb:delete` | 删除应用 |
 | GET | `/cmdb/apps/export` | `cmdb:read` | 按当前筛选导出完整用户可见应用台账，支持 `app_id`、`system_name` 精确筛选 |
 
-应用编辑页的关联候选分别复用 `GET /application-configs/files`、`GET /templates` 和 `GET /database/instances?scope=management`，需满足对应候选接口的读取条件；数据库候选可凭 `database:write` 读取。缺少对应写权限时仅回显已关联名称，不提交该关联字段；关联不授予目标查询权。
+应用创建/编辑页的关联候选分别复用 `GET /application-configs/files`、`GET /templates` 和 `GET /database/instances?scope=management`，需满足对应候选接口的读取条件；数据库候选可凭 `database:write` 读取。缺少对应写权限时不提交该关联字段，编辑页仅回显已关联名称；关联不授予目标查询权。
 
 应用列表的 `sort_by` 可取 `name`、`language`、`deploy_type`、`project_type`、`host_count`、`business_line`、`system_name`、`service_level`、`ops_owner`、`dev_owner`、`service_port`、`cpu_quota`、`mem_quota`、`description`、`created_at`；`sort_order` 为 `asc` 或 `desc`。排序先于分页，关联主机数按数值排序，服务端口和配额作为文本排序；未指定时按应用 ID 倒序。关键词匹配除时间、操作外的显示业务列，包括“1 台”格式的关联主机数及前端/后端等显示文案；列表与导出共用匹配规则。`name_only=true` 保留原应用名、所属系统、运维负责人、开发负责人、服务端口的关键词范围，供全局搜索使用。
 

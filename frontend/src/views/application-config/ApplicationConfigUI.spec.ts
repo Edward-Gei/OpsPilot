@@ -108,6 +108,27 @@ describe('编辑页草稿恢复', () => {
     await flushPromises()
   }
 
+  it.each([
+    ['保存草稿', '提交审批', 'saveDraft'],
+    ['提交审批', '保存草稿', 'submitCandidate'],
+  ])('点击%s时只有该按钮显示加载动画', async (action, other, method) => {
+    api.getDraft.mockResolvedValue({ id: 9, content: 'key: draft', base_version_id: 6, base_snapshot_id: 1 })
+    let finish!: (value: unknown) => void
+    api[method as 'saveDraft' | 'submitCandidate'].mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountDetail()
+    await flushPromises()
+    const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('.draft-actions button')]
+      .find(item => item.textContent?.includes(text))!
+    button(action).click()
+    await flushPromises()
+    expect(button(action).classList.contains('ant-btn-loading')).toBe(true)
+    expect(button(other).classList.contains('ant-btn-loading')).toBe(false)
+    finish(method === 'saveDraft' ? null : { id: 7 })
+    await flushPromises()
+    expect(button(action).classList.contains('ant-btn-loading')).toBe(false)
+    wrapper.unmount()
+  })
+
   it('重试发布从请求发起到任务结束保持加载，失败后可再次点击', async () => {
     api.getConfigFile.mockResolvedValue({ ...file(2), drift_status: 'clean' })
     api.listVersions.mockResolvedValue({ items: [{ id: 6, version_no: 6, status: 'approved' }] })

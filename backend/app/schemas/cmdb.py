@@ -39,7 +39,7 @@ class HostUpsertRequest(BaseModel):
 
 
 class AppUpsertRequest(BaseModel):
-    """应用新增/编辑共用请求体；host_ids 全量替换关联。"""
+    """应用新增/编辑共用请求体；可选关联字段按需绑定。"""
 
     name: str = Field(min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=255)
@@ -56,11 +56,6 @@ class AppUpsertRequest(BaseModel):
     cpu_quota: str | None = Field(default=None, max_length=64)
     mem_quota: str | None = Field(default=None, max_length=64)
     host_ids: list[int] = Field(default_factory=list)
-
-
-class AppUpdateRequest(AppUpsertRequest):
-    """编辑应用时可按需全量替换配置文件和工单模板关联。"""
-
     config_file_ids: list[Annotated[int, Field(strict=True, gt=0)]] | None = None
     ticket_template_ids: list[Annotated[int, Field(strict=True, gt=0)]] | None = None
     database_instance_ids: list[Annotated[int, Field(strict=True, gt=0)]] | None = None
@@ -71,3 +66,7 @@ class AppUpdateRequest(AppUpsertRequest):
         if value is None or len(value) != len(set(value)):
             raise ValueError("关联 ID 不能为空或重复")
         return value
+
+
+class AppUpdateRequest(AppUpsertRequest):
+    """保留编辑请求类型，兼容原有路由与测试导入。"""

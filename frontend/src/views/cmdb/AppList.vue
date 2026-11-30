@@ -235,7 +235,7 @@ const allHosts = ref<TransferItem[]>([])
 const hostsLoading = ref(false)
 
 /** 分页拉取全部生产环境主机作为穿梭框数据源（应用仅可关联生产主机，上限 20 页兜底） */
-async function loadAllHosts() {
+async function loadAllHosts(requestId: number) {
   hostsLoading.value = true
   try {
     const result: TransferItem[] = []
@@ -252,9 +252,9 @@ async function loadAllHosts() {
       if (result.length >= data.total || page >= 20) break
       page += 1
     }
-    allHosts.value = result
+    if (requestId === editRequestId && editVisible.value) allHosts.value = result
   } finally {
-    hostsLoading.value = false
+    if (requestId === editRequestId) hostsLoading.value = false
   }
 }
 
@@ -345,9 +345,10 @@ async function loadDatabaseOptions() {
   return options
 }
 
-function openCreate() {
-  editRequestId += 1
-  editLoading.value = false
+/** 创建时也等待全部关联候选就绪，避免在数据未加载完时提交。 */
+async function openCreate() {
+  const requestId = ++editRequestId
+  editLoading.value = true
   editing.value = null
   Object.assign(editForm, {
     name: '', language: '', deploy_type: 'shell', project_type: 'frontend', business_line: 'mitrade',
@@ -358,10 +359,25 @@ function openCreate() {
   configFileIds.value = []
   ticketTemplateIds.value = []
   databaseInstanceIds.value = []
+  allHosts.value = []
+  configOptions.value = []
+  templateOptions.value = []
   databaseOptions.value = []
   formStep.value = 1
   editVisible.value = true
-  loadAllHosts()
+  try {
+    const [, configs, templates, databases] = await Promise.all([
+      loadAllHosts(requestId), loadConfigOptions(), loadTemplateOptions(), loadDatabaseOptions(),
+    ])
+    if (requestId !== editRequestId || !editVisible.value) return
+    configOptions.value = configs
+    templateOptions.value = templates
+    databaseOptions.value = databases
+  } catch {
+    if (requestId === editRequestId) editVisible.value = false
+  } finally {
+    if (requestId === editRequestId) editLoading.value = false
+  }
 }
 
 /** 编辑：详情与完整候选加载完成后才允许保存，避免未回显时清空关联。 */
@@ -391,9 +407,10 @@ async function openEdit(row: cmdbApi.AppItem) {
   configFileIds.value = []
   ticketTemplateIds.value = []
   databaseInstanceIds.value = []
+  allHosts.value = []
   try {
     const [appDetail, , configs, templates, databases] = await Promise.all([
-      cmdbApi.getApp(row.id), loadAllHosts(), loadConfigOptions(), loadTemplateOptions(), loadDatabaseOptions(),
+      cmdbApi.getApp(row.id), loadAllHosts(requestId), loadConfigOptions(), loadTemplateOptions(), loadDatabaseOptions(),
     ])
     if (requestId !== editRequestId || !editVisible.value) return
     targetKeys.value = appDetail.hosts.map((host) => String(host.id))
@@ -447,9 +464,9 @@ async function onSubmitEdit() {
       mem_quota: editForm.mem_quota || undefined,
       description: editForm.description || undefined,
       host_ids: targetKeys.value.map(Number),
-      ...(editing.value && canManageConfigs ? { config_file_ids: configFileIds.value } : {}),
-      ...(editing.value && canManageTemplates ? { ticket_template_ids: ticketTemplateIds.value } : {}),
-      ...(editing.value && canManageDatabases ? { database_instance_ids: databaseInstanceIds.value } : {}),
+      ...(canManageConfigs ? { config_file_ids: configFileIds.value } : {}),
+      ...(canManageTemplates ? { ticket_template_ids: ticketTemplateIds.value } : {}),
+      ...(canManageDatabases ? { database_instance_ids: databaseInstanceIds.value } : {}),
     }
     if (editing.value) {
       await cmdbApi.updateApp(editing.value.id, payload)
@@ -785,23 +802,21 @@ onMounted(() => {
               />
             </a-spin>
           </a-form-item>
-          <template v-if="editing">
             <a-form-item label="关联配置文件">
               <a-select v-model:value="configFileIds" data-testid="app-config-links" mode="multiple"
                 show-search allow-clear option-filter-prop="label" :options="configOptions"
-                :loading="editLoading" :disabled="!canManageConfigs" placeholder="搜索并选择配置文件" />
+                :loading="editLoading" :disabled="editLoading || !canManageConfigs" placeholder="搜索并选择配置文件" />
             </a-form-item>
             <a-form-item label="关联工单模板">
               <a-select v-model:value="ticketTemplateIds" data-testid="app-template-links" mode="multiple"
                 show-search allow-clear option-filter-prop="label" :options="templateOptions"
-                :loading="editLoading" :disabled="!canManageTemplates" placeholder="搜索并选择工单模板" />
+                :loading="editLoading" :disabled="editLoading || !canManageTemplates" placeholder="搜索并选择工单模板" />
             </a-form-item>
             <a-form-item label="关联数据库实例">
               <a-select v-model:value="databaseInstanceIds" data-testid="app-database-links" mode="multiple"
                 show-search allow-clear option-filter-prop="label" :options="databaseOptions"
-                :loading="editLoading" :disabled="!canManageDatabases" placeholder="搜索并选择数据库实例" />
+                :loading="editLoading" :disabled="editLoading || !canManageDatabases" placeholder="搜索并选择数据库实例" />
             </a-form-item>
-          </template>
         </template>
       </a-form>
       <template #footer>

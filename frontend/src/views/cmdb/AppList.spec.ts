@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { config, flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, config, flushPromises, mount } from '@vue/test-utils'
 import Antd from 'ant-design-vue'
 import { createPinia } from 'pinia'
 import AppList from './AppList.vue'
 import HostList from './HostList.vue'
 
-const api = vi.hoisted(() => ({ listApps: vi.fn(), getApp: vi.fn(), updateApp: vi.fn(), listHosts: vi.fn(), getHost: vi.fn(), listAppSystems: vi.fn(), exportApps: vi.fn(),
+const api = vi.hoisted(() => ({ listApps: vi.fn(), getApp: vi.fn(), createApp: vi.fn(), updateApp: vi.fn(), listHosts: vi.fn(), getHost: vi.fn(), listAppSystems: vi.fn(), exportApps: vi.fn(),
   routeQuery: {} as Record<string, string>, configRead: true, configWrite: true, templateRead: true, templateWrite: true, databaseWrite: true, databaseRead: true }))
 const configApi = vi.hoisted(() => ({ listConfigFiles: vi.fn() }))
 const jobApi = vi.hoisted(() => ({ listTemplates: vi.fn() }))
@@ -56,6 +56,7 @@ beforeEach(() => {
   api.listHosts.mockResolvedValue({ items: [], total: 0 })
   api.listAppSystems.mockResolvedValue({ items: ['订单系统', '订单系统扩展'] })
   api.updateApp.mockResolvedValue(null)
+  api.createApp.mockResolvedValue({ id: 8 })
   configApi.listConfigFiles.mockResolvedValue({ items: [
     { id: 11, name: 'common.yaml', platform_instance_name: '生产 Nacos', status: 'active' },
     { id: 12, name: 'legacy.yaml', platform_instance_name: '生产 Nacos', status: 'archived' },
@@ -71,6 +72,62 @@ beforeEach(() => {
   }], ticket_templates: [{ id: 13, name: '发布入口', status: 'enabled', process_template_id: 23, process_template_name: '发布流程' }] })
 })
 afterEach(() => { document.body.innerHTML = '' })
+
+it('新建应用可选三类跨模块关联并随主机一次创建', async () => {
+  const wrapper = mount(AppList, { attachTo: document.body })
+  await flushPromises()
+  ;[...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('新建应用'))!.click()
+  await flushPromises()
+  await new DOMWrapper(document.querySelector<HTMLInputElement>('input[placeholder="如 订单服务"]')!).setValue('新应用')
+  ;[...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('下一步'))!.click()
+  await flushPromises()
+  for (const [testId, label] of [
+    ['app-config-links', 'common.yaml'], ['app-template-links', '发布入口'], ['app-database-links', '共享MySQL实例'],
+  ]) {
+    const select = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!
+    expect(select).not.toBeNull()
+    select.querySelector<HTMLElement>('.ant-select-selector')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    await flushPromises()
+    ;[...document.querySelectorAll<HTMLElement>('.ant-select-item-option')].find(item => item.textContent?.includes(label))!.click()
+    await flushPromises()
+  }
+  document.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click()
+  await flushPromises()
+  expect(api.createApp).toHaveBeenCalledWith(expect.objectContaining({
+    name: '新应用', host_ids: [], config_file_ids: [11], ticket_template_ids: [13], database_instance_ids: [31],
+  }))
+  wrapper.unmount()
+})
+
+it('新建应用等待关联候选加载，缺少跨模块写权限时不提交对应字段', async () => {
+  api.configWrite = false
+  api.templateWrite = false
+  api.databaseWrite = false
+  let finishHosts!: (value: unknown) => void
+  api.listHosts.mockImplementationOnce(() => new Promise(resolve => { finishHosts = resolve }))
+  const wrapper = mount(AppList, { attachTo: document.body })
+  await flushPromises()
+  ;[...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('新建应用'))!.click()
+  await flushPromises()
+  await new DOMWrapper(document.querySelector<HTMLInputElement>('input[placeholder="如 订单服务"]')!).setValue('无跨模块权限应用')
+  ;[...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('下一步'))!.click()
+  await flushPromises()
+  expect(document.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')?.classList.contains('ant-btn-loading')).toBe(true)
+  expect(document.querySelector('[data-testid="app-config-links"]')?.classList.contains('ant-select-disabled')).toBe(true)
+  expect(document.querySelector('[data-testid="app-template-links"]')?.classList.contains('ant-select-disabled')).toBe(true)
+  expect(document.querySelector('[data-testid="app-database-links"]')?.classList.contains('ant-select-disabled')).toBe(true)
+  document.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click()
+  expect(api.createApp).not.toHaveBeenCalled()
+  finishHosts({ items: [], total: 0 })
+  await flushPromises()
+  document.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click()
+  await flushPromises()
+  expect(api.createApp).toHaveBeenCalledTimes(1)
+  expect(api.createApp.mock.calls[0]![0]).not.toHaveProperty('config_file_ids')
+  expect(api.createApp.mock.calls[0]![0]).not.toHaveProperty('ticket_template_ids')
+  expect(api.createApp.mock.calls[0]![0]).not.toHaveProperty('database_instance_ids')
+  wrapper.unmount()
+})
 
 it('应用数据库关联只读回显，无数据库写权限保存省略关系且保留部署主机',async()=>{
   api.databaseWrite=false
