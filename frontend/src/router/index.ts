@@ -83,13 +83,12 @@ const router = createRouter({
           path: 'application-configs/:id/edit',
           name: 'application-config-edit',
           component: () => import('@/views/application-config/ApplicationConfigDetail.vue'),
-          meta: { title: '编辑配置文件', perm: 'config:write', menuKey: 'application-configs' },
+          meta: { title: '配置文件', perm: 'config:read', menuKey: 'application-configs' },
         },
         {
           path: 'application-configs/:id',
           name: 'application-config-detail',
-          component: () => import('@/views/application-config/ApplicationConfigDetail.vue'),
-          meta: { title: '配置文件详情', perm: 'config:read', menuKey: 'application-configs' },
+          redirect: to => ({ name: 'application-config-edit', params: { id: to.params.id }, query: to.query, hash: to.hash }),
         },
         {
           path: 'job/templates',

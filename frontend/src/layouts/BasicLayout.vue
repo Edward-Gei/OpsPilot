@@ -385,7 +385,7 @@ async function onNotifClick(item: NotificationItem) {
   } else if (item.ref_type === 'config_approval' && item.ref_id) {
     await router.push({ path: '/ticket/todo', query: { tab: 'config' } })
   } else if (item.ref_type === 'config_file' && item.ref_id) {
-    await router.push(`/application-configs/${item.ref_id}`)
+    await router.push(`/application-configs/${item.ref_id}/edit`)
   } else {
     return
   }

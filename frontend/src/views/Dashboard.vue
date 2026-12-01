@@ -164,7 +164,7 @@ const alerts = computed(() => {
 })
 const attention = computed(() => (summary.value?.attention ?? []).filter(item => can(item.module)))
 const hasAttentionAccess = computed(() => can('config') || can('domain') || can('execution'))
-function attentionPath(item: DashboardAttention) { return `/${{ config: 'application-configs', domain: 'domains', execution: 'executions' }[item.module]}/${item.id}` }
+function attentionPath(item: DashboardAttention) { return item.module === 'config' ? `/application-configs/${item.id}/edit` : `/${{ domain: 'domains', execution: 'executions' }[item.module]}/${item.id}` }
 function attentionStatus(item: DashboardAttention) {
   if (item.module === 'config') return configNames[item.status] || item.status
   if (item.module === 'domain') return syncNames[item.status] || item.status

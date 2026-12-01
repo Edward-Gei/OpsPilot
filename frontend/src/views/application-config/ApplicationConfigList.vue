@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { CloudSyncOutlined, DeleteOutlined, EditOutlined, EyeOutlined, FileTextOutlined, PlusOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons-vue'
+import { CloudSyncOutlined, DeleteOutlined, EditOutlined, FileTextOutlined, PlusOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import * as configApi from '@/api/applicationConfig'
 import { useUserStore } from '@/stores/user'
 import { makeResizable, onResizeColumn } from '@/utils/table'
+import type { TableColumnType } from 'ant-design-vue'
 import NewConfigDrawer from './NewConfigDrawer.vue'
 import PlatformInstanceDrawer from './PlatformInstanceDrawer.vue'
 import DriftCompareDrawer from './DriftCompareDrawer.vue'
@@ -22,6 +23,7 @@ const items = ref<configApi.ConfigFileBrief[]>([])
 const total = ref(0)
 const focusedFileId = ref<number | undefined>()
 const focusedFileName = ref('')
+const keywordDraft = ref('')
 let listRequestId = 0
 let keywordEdited = false
 const query = reactive({
@@ -31,6 +33,46 @@ const query = reactive({
   sort_by: undefined as configApi.ConfigFileQuery['sort_by'],
   sort_order: undefined as 'asc' | 'desc' | undefined,
 })
+
+/** 每位用户在当前标签页保留已应用的列表条件。 */
+function cacheKey() {
+  return userStore.userInfo?.id ? `opspilot:app-config-list:${userStore.userInfo.id}` : null
+}
+function restoreQuery() {
+  const key = cacheKey()
+  if (!key) return
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(key) || 'null')
+    if (!cached || typeof cached !== 'object') return
+    if (Number.isSafeInteger(cached.page) && cached.page > 0) query.page = cached.page
+    if (Number.isSafeInteger(cached.page_size) && cached.page_size > 0 && cached.page_size <= 100) query.page_size = cached.page_size
+    if (typeof cached.keyword === 'string') query.keyword = cached.keyword
+    if (Number.isSafeInteger(cached.platform_instance_id) && cached.platform_instance_id > 0) query.platform_instance_id = cached.platform_instance_id
+    if (statusOptions.some((option) => option.value === cached.status)) query.status = cached.status
+    if (cached.sort_by === 'last_synced_at' && (cached.sort_order === 'asc' || cached.sort_order === 'desc')) {
+      query.sort_by = cached.sort_by
+      query.sort_order = cached.sort_order
+    }
+    if (Number.isSafeInteger(cached.file_id) && cached.file_id > 0 && typeof cached.file_name === 'string') {
+      focusedFileId.value = cached.file_id
+      focusedFileName.value = cached.file_name
+    }
+  } catch {
+    /* 无法读取或解析的缓存按默认列表处理。 */
+  }
+  keywordDraft.value = query.keyword
+  updateSortColumn()
+}
+function saveQuery() {
+  const key = cacheKey()
+  if (!key) return
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ ...query,
+      file_id: focusedFileId.value, file_name: focusedFileName.value || undefined }))
+  } catch {
+    /* 缓存不可用时继续正常查询。 */
+  }
+}
 const instances = ref<configApi.PlatformInstance[]>([])
 const instanceLoading = ref(false)
 const instanceOptions = computed(() => instances.value.map((item) => ({ label: item.name, value: item.id })))
@@ -57,9 +99,14 @@ const columns = ref(makeResizable([
   { title: '审批角色', dataIndex: 'approval_role_name', key: 'role', width: 130, ellipsis: true },
   { title: '当前版本', key: 'version', width: 105 },
   { title: '状态', key: 'status', width: 120 },
-  { title: '最近同步', dataIndex: 'last_synced_at', key: 'synced', width: 170, sorter: true },
-  { title: '操作', key: 'action', width: canWrite.value ? 270 : canDelete.value ? 160 : 88, fixed: 'right' as const },
-]))
+  { title: '最近同步', dataIndex: 'last_synced_at', key: 'synced', width: 170, sorter: true, sortOrder: null as 'ascend' | 'descend' | null },
+  { title: '操作', key: 'action', width: canWrite.value ? 180 : 100, fixed: 'right' as const },
+].filter((column) => column.key !== 'action' || canWrite.value || canDelete.value)))
+
+function updateSortColumn() {
+  const column = columns.value.find((item) => item.key === 'synced') as TableColumnType
+  column.sortOrder = query.sort_order === 'asc' ? 'ascend' : query.sort_order === 'desc' ? 'descend' : null
+}
 
 function locatorText(file: configApi.ConfigFileBrief) {
   if (file.provider === 'apollo') return `${file.locator.app_id} / ${file.locator.cluster} / ${file.locator.namespace}`
@@ -77,6 +124,7 @@ function statusText(file: configApi.ConfigFileBrief) {
 }
 
 async function load() {
+  saveQuery()
   const requestId = ++listRequestId
   loading.value = true
   try {
@@ -96,8 +144,10 @@ async function load() {
 }
 
 function onSearch() {
+  query.keyword = keywordDraft.value
   if (focusedFileId.value !== undefined && query.keyword !== focusedFileName.value) {
     focusedFileId.value = undefined
+    focusedFileName.value = ''
     void router.replace({ path: route.path })
   }
   query.page = 1
@@ -105,7 +155,11 @@ function onSearch() {
 }
 function onKeywordChange(event: Event) {
   keywordEdited = true
-  if (event.type === 'click' || (focusedFileId.value !== undefined && query.keyword !== focusedFileName.value)) onSearch()
+  if (event.type === 'click' || (focusedFileId.value !== undefined && keywordDraft.value !== focusedFileName.value)) onSearch()
+}
+function onFilterChange() {
+  query.page = 1
+  void load()
 }
 async function loadInstances() {
   instanceLoading.value = true
@@ -136,6 +190,7 @@ function onTableChange(
   const sortChanged = query.sort_by !== sortBy || query.sort_order !== sortOrder
   query.sort_by = sortBy
   query.sort_order = sortOrder
+  updateSortColumn()
   query.page = sortChanged ? 1 : pagination.current || 1
   query.page_size = pagination.pageSize || query.page_size
   void load()
@@ -230,6 +285,7 @@ function onCreated(result: { fileId?: number; task?: configApi.ConfigTask }) {
 }
 
 onMounted(() => {
+  restoreQuery()
   const fileId = typeof route.query.file_id === 'string' ? Number(route.query.file_id) : NaN
   if (route.query.related === 'app' && Number.isSafeInteger(fileId) && fileId > 0) {
     void configApi.getConfigFile(fileId).then((file) => {
@@ -240,9 +296,23 @@ onMounted(() => {
       }
       focusedFileId.value = fileId
       focusedFileName.value = file.name
+      query.page = 1
+      query.platform_instance_id = undefined
+      query.status = undefined
       query.keyword = file.name
+      keywordDraft.value = file.name
       void load()
-    }).catch(() => { void router.replace({ path: route.path }); void load() })
+    }).catch(() => {
+      if (query.keyword === focusedFileName.value) {
+        if (keywordDraft.value === query.keyword) keywordDraft.value = ''
+        query.keyword = ''
+      }
+      focusedFileId.value = undefined
+      focusedFileName.value = ''
+      query.page = 1
+      void router.replace({ path: route.path })
+      void load()
+    })
   } else void load()
   void loadImportTasks()
   void loadInstances()
@@ -263,14 +333,14 @@ onBeforeUnmount(() => {
       <div class="op-hero-extra"><div class="op-hero-stat"><b>{{ total }}</b><span>配置文件</span></div></div>
     </div>
     <div class="config-toolbar">
-      <a-input v-model:value="query.keyword" class="config-search" allow-clear placeholder="搜索配置文件" @press-enter="onSearch" @change="onKeywordChange">
+      <a-input v-model:value="keywordDraft" class="config-search" allow-clear placeholder="搜索配置文件" @press-enter="onSearch" @change="onKeywordChange">
         <template #prefix><SearchOutlined /></template>
       </a-input>
       <a-select v-model:value="query.platform_instance_id" class="config-filter" allow-clear show-search
         placeholder="平台实例" aria-label="平台实例筛选" option-filter-prop="label" :options="instanceOptions"
-        :loading="instanceLoading" @change="onSearch" @dropdown-visible-change="(open: boolean) => { if (open) void loadInstances() }" />
+        :loading="instanceLoading" @change="onFilterChange" @dropdown-visible-change="(open: boolean) => { if (open) void loadInstances() }" />
       <a-select v-model:value="query.status" class="config-filter" allow-clear
-        placeholder="状态" aria-label="状态筛选" :options="statusOptions" @change="onSearch" />
+        placeholder="状态" aria-label="状态筛选" :options="statusOptions" @change="onFilterChange" />
       <div class="config-toolbar-actions">
         <a-button v-if="canManageInstances" class="op-btn-cyan" @click="instanceOpen = true"><SettingOutlined />平台实例</a-button>
         <a-button v-if="canWrite" type="primary" @click="newOpen = true"><PlusOutlined />新建配置文件</a-button>
@@ -283,7 +353,7 @@ onBeforeUnmount(() => {
       @change="onTableChange" @resizeColumn="onResizeColumn">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'name'">
-          <a class="file-name" @click="router.push(`/application-configs/${record.id}`)">{{ record.name }}</a>
+          <a class="file-name" @click="router.push(`/application-configs/${record.id}/edit`)">{{ record.name }}</a>
         </template>
         <template v-else-if="column.key === 'instance'">{{ record.platform_instance_name || '—' }}</template>
         <template v-else-if="column.key === 'locator'">
@@ -304,7 +374,6 @@ onBeforeUnmount(() => {
         </template>
         <template v-else-if="column.key === 'action'">
           <a-space :size="6">
-            <a-button size="small" class="op-btn-cyan" @click="router.push(`/application-configs/${record.id}`)"><EyeOutlined />查看</a-button>
             <a-button v-if="canWrite && record.status === 'active'" size="small" class="op-btn-blue" @click="router.push(`/application-configs/${record.id}/edit`)"><EditOutlined />编辑</a-button>
             <a-button v-if="canWrite && record.status === 'active'" size="small" class="op-btn-green"
               :loading="syncingIds.has(record.id)"

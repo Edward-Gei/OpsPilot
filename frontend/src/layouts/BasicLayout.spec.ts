@@ -268,11 +268,11 @@ it.each([
   ['config.publish_failed', '配置发布失败'],
   ['config.sync_success', '配置同步成功'],
   ['config.sync_failed', '配置同步失败'],
-])('配置结果 %s 跳转关联配置详情，已读通知不重复减数', async (event, label) => {
+])('配置结果 %s 跳转关联配置编辑地址，已读通知不重复减数', async (event, label) => {
   const { wrapper, router } = await openNotifications(notification(event, 'config_file', 23, true))
   await wrapper.find('.notif-item').trigger('click')
   await flushPromises()
-  expect(router.currentRoute.value.fullPath).toBe('/application-configs/23')
+  expect(router.currentRoute.value.fullPath).toBe('/application-configs/23/edit')
   expect(wrapper.find('.notif-tag').text()).toBe(label)
   expect(api.markRead).not.toHaveBeenCalled()
   expect(wrapper.find('.notif-badge').text()).toBe('2')

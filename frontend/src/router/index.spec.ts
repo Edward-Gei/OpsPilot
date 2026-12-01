@@ -72,6 +72,21 @@ it('数据库旧详情编辑和新建地址统一由台账承载，保留原权�
   expect(routes.find(route => route.name === 'database-workbench')?.meta?.title).toBe('SQL工作台')
 })
 
+it('应用配置旧查看地址转到编辑地址，读取权限可进入统一页面', async () => {
+  const routes = state.routes.flatMap(route => route.children || [])
+  const edit = routes.find(route => route.name === 'application-config-edit')!
+  const legacy = routes.find(route => route.name === 'application-config-detail')!
+  expect(edit.meta?.perm).toBe('config:read')
+  expect(legacy.component).toBeUndefined()
+  expect((legacy.redirect as (to: { params: { id: string }; query: { tab: string }; hash: string }) => unknown)(
+    { params: { id: '23' }, query: { tab: 'versions' }, hash: '#v6' }))
+    .toEqual({ name: 'application-config-edit', params: { id: '23' }, query: { tab: 'versions' }, hash: '#v6' })
+  state.loggedIn = true
+  state.permissions = new Set(['config:read'])
+  expect(await state.guard?.({ name: 'application-config-edit', fullPath: '/application-configs/23/edit',
+    meta: edit.meta || {}, query: {} })).toBe(true)
+})
+
 it.each([
   ['database:grant', true, false],
   ['database:write', true, true],

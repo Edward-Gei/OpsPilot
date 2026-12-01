@@ -35,6 +35,10 @@ function isMine(row: ticketApi.TicketBrief): boolean {
 const loading = ref(false)
 const items = ref<ticketApi.TicketBrief[]>([])
 const total = ref(0)
+const defaultRange = () => [
+  dayjs().subtract(30, 'day').format('YYYY-MM-DD HH:mm:ss'),
+  dayjs().format('YYYY-MM-DD HH:mm:ss'),
+]
 const query = reactive({
   page: 1,
   page_size: 20,
@@ -43,11 +47,9 @@ const query = reactive({
   has_execution: false,
   execution_active: false,
   // 创建时间范围：[开始, 结束]，精确到秒（YYYY-MM-DD HH:mm:ss）
-  range: [
-    dayjs().subtract(30, 'day').format('YYYY-MM-DD HH:mm:ss'),
-    dayjs().format('YYYY-MM-DD HH:mm:ss'),
-  ] as string[],
+  range: defaultRange() as string[] | null,
 })
+const appliedKeyword = ref('')
 
 const combinedStatusOptions = [
   {
@@ -66,6 +68,44 @@ const combinedStatusOptions = [
   },
 ]
 const usingDefaultRange = ref(true)
+
+/** 只恢复本人在当前标签页已应用的查询，损坏数据不影响列表入口。 */
+function restoreQuery() {
+  const userId = userStore.userInfo?.id
+  if (!userId) return
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(`opspilot:ticket-list:${userId}`) || 'null')
+    if (!saved || !Number.isInteger(saved.page) || saved.page < 1 ||
+        !Number.isInteger(saved.page_size) || saved.page_size < 1 || saved.page_size > 100 ||
+        typeof saved.keyword !== 'string' ||
+        (saved.combined_status != null && typeof saved.combined_status !== 'string') ||
+        typeof saved.has_execution !== 'boolean' || typeof saved.execution_active !== 'boolean' ||
+        !(saved.range === null || (Array.isArray(saved.range) && (saved.range.length === 0 ||
+          (saved.range.length === 2 && saved.range.every((value: unknown) => typeof value === 'string'))))) ||
+        typeof saved.using_default_range !== 'boolean') return
+    Object.assign(query, {
+      page: saved.page, page_size: saved.page_size, keyword: saved.keyword,
+      combined_status: saved.combined_status || undefined,
+      has_execution: saved.has_execution, execution_active: saved.execution_active,
+      range: saved.range,
+    })
+    appliedKeyword.value = saved.keyword
+    usingDefaultRange.value = saved.using_default_range
+  } catch { /* 当前浏览器禁止存储或缓存损坏时使用默认筛选。 */ }
+}
+
+function saveQuery() {
+  const userId = userStore.userInfo?.id
+  if (!userId) return
+  try {
+    sessionStorage.setItem(`opspilot:ticket-list:${userId}`, JSON.stringify({
+      page: query.page, page_size: query.page_size, keyword: appliedKeyword.value,
+      combined_status: query.combined_status, has_execution: query.has_execution,
+      execution_active: query.execution_active, range: query.range,
+      using_default_range: usingDefaultRange.value,
+    }))
+  } catch { /* 缓存不可用时仍允许正常查询。 */ }
+}
 
 // 时间筛选快捷项：最近 N 天 → 当前时刻，精确到秒
 const rangePresets: { label: string; value: [Dayjs, Dayjs] }[] = [
@@ -88,12 +128,13 @@ const columns = ref(makeResizable([
 
 /** 拉取工单列表（keyword 匹配可见业务列） */
 async function loadList() {
+  saveQuery()
   loading.value = true
   try {
     const data = await ticketApi.listTickets({
       page: query.page,
       page_size: query.page_size,
-      keyword: query.keyword || undefined,
+      keyword: appliedKeyword.value || undefined,
       status: query.combined_status?.startsWith('ticket:') ? query.combined_status.slice(7) : undefined,
       execution_status: query.combined_status?.startsWith('execution:') ? query.combined_status.slice(10) : undefined,
       has_execution: query.has_execution || undefined,
@@ -131,13 +172,18 @@ function refreshAll() {
 }
 
 function onSearch() {
+  appliedKeyword.value = query.keyword
+  onFilterChange()
+}
+
+function onFilterChange() {
   query.page = 1
   loadList()
 }
 
 function onRangeChange() {
   usingDefaultRange.value = false
-  onSearch()
+  onFilterChange()
 }
 
 /** 提交成功后仅推进默认时间范围，避免覆盖用户主动筛选。 */
@@ -185,25 +231,32 @@ async function onCancel(row: ticketApi.TicketBrief) {
 }
 
 onMounted(() => {
+  restoreQuery()
   let usedRouteQuery = false
+  const newFilter = ['keyword', 'execution_status', 'has_execution', 'execution_active']
+    .some((key) => typeof route.query[key] === 'string')
+  if (newFilter) {
+    Object.assign(query, { page: 1, page_size: 20, keyword: '', combined_status: undefined,
+      has_execution: false, execution_active: false, range: defaultRange() })
+    appliedKeyword.value = ''
+    usingDefaultRange.value = true
+    usedRouteQuery = true
+  }
   // 全局搜索跳转：?keyword= 带入搜索框自动过滤，随后清掉 query 避免刷新残留（SEARCH-04）
   const qkw = route.query.keyword
-  if (typeof qkw === 'string' && qkw) {
+  if (typeof qkw === 'string') {
     query.keyword = qkw
-    usedRouteQuery = true
+    appliedKeyword.value = qkw
   }
   const executionStatus = route.query.execution_status
-  if (typeof executionStatus === 'string' && executionStatus) {
-    query.combined_status = `execution:${executionStatus}`
-    usedRouteQuery = true
+  if (typeof executionStatus === 'string') {
+    query.combined_status = executionStatus ? `execution:${executionStatus}` : undefined
   }
-  if (route.query.has_execution === 'true') {
-    query.has_execution = true
-    usedRouteQuery = true
+  if (typeof route.query.has_execution === 'string') {
+    query.has_execution = route.query.has_execution === 'true'
   }
-  if (route.query.execution_active === 'true') {
-    query.execution_active = true
-    usedRouteQuery = true
+  if (typeof route.query.execution_active === 'string') {
+    query.execution_active = route.query.execution_active === 'true'
   }
   // 站内通知跳转：?id={工单id} 自动打开详情抽屉，随后清掉 query 避免刷新重复弹出
   const qid = Number(route.query.id)
@@ -254,7 +307,7 @@ onMounted(() => {
         class="status-sel"
         allow-clear
         :options="combinedStatusOptions"
-        @change="onSearch"
+        @change="onFilterChange"
       />
       <a-range-picker
         v-model:value="query.range"
