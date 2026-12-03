@@ -2,12 +2,16 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { config, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import Antd, { Select, Table } from 'ant-design-vue'
+import { createPinia } from 'pinia'
 import dayjs from 'dayjs'
+import type { ConfigVersionComparison } from '@/api/applicationConfig'
 import AuditLogList from './AuditLogList.vue'
 
 const api = vi.hoisted(() => ({ listAuditLogs: vi.fn(), exportAuditLogs: vi.fn() }))
+const configApi = vi.hoisted(() => ({ getVersionComparison: vi.fn(), canRead: true }))
 vi.mock('@/api/audit', () => api)
-vi.mock('@/stores/user', () => ({ useUserStore: () => ({ hasPerm: () => true }) }))
+vi.mock('@/api/applicationConfig', () => configApi)
+vi.mock('@/stores/user', () => ({ useUserStore: () => ({ hasPerm: (perm: string) => perm !== 'config:read' || configApi.canRead }) }))
 const modules = [
   ['auth', '认证'], ['user', '用户'], ['role', '角色'], ['cmdb', '资产'],
   ['credential', '凭据'], ['template', '模板'], ['job', '作业管理'],
@@ -36,15 +40,19 @@ function choose(wrapper: VueWrapper, placeholder: string, value?: string) {
   select.vm.$emit('update:value', value)
   select.vm.$emit('change', value)
 }
-config.global.plugins = [Antd]
+config.global.plugins = [Antd, createPinia()]
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 vi.stubGlobal('ResizeObserver', TestResizeObserver)
 const getComputedStyle = window.getComputedStyle.bind(window)
 window.getComputedStyle = ((element: Element) => getComputedStyle(element)) as typeof window.getComputedStyle
+Range.prototype.getClientRects = () => [new DOMRect()] as unknown as DOMRectList
+Range.prototype.getBoundingClientRect = () => new DOMRect()
 window.matchMedia = vi.fn().mockImplementation((media: string) => ({ matches: false, media,
   addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }))
 beforeEach(() => {
   vi.clearAllMocks()
+  configApi.canRead = true
+  configApi.getVersionComparison.mockReset()
   api.exportAuditLogs.mockResolvedValue(undefined)
   api.listAuditLogs.mockResolvedValue({ total: 14, items: modules.map(([module], index) => ({
     id: index + 1, module, action: 'test.action', result: 'success', created_at: null,
@@ -83,6 +91,93 @@ it('审计详情中的模块也使用中文名称', async () => {
   await flushPromises()
   expect(document.querySelector('.ant-drawer .ant-tag')?.textContent).toBe('作业管理')
   wrapper.unmount()
+})
+
+const fileAudit = {
+  id: 1, created_at: null, actor_id: 2, actor_name: '测试用户', source_ip: null, module: 'config',
+  action: 'candidate.submit', target_type: 'config_file', target_id: '3', target_name: 'payment.yaml',
+  result: 'success', detail: { version_id: 8, version_no: 2 },
+}
+const publishAudit = {
+  ...fileAudit, id: 2, action: 'task.publish.complete', target_type: 'config_task', target_id: '251',
+  detail: { config_file_id: 3, version_id: 8, status: 'success', target_name_is_current: true },
+}
+const comparison: ConfigVersionComparison = {
+  version_id: 8, version_no: 2, content_format: 'yaml', content: 'pool: 12\n',
+  base_version_id: 5, base_version_no: 1, base_content: 'pool: 10\n', has_changes: true,
+}
+function comparisonButton() {
+  return [...document.querySelectorAll<HTMLButtonElement>('.ant-drawer button')]
+    .find(button => button.textContent?.trim() === '查看版本差异')
+}
+
+it.each([fileAudit, publishAudit])('应用配置审计可通过 $target_type 查看只读版本差异', async (entry) => {
+  api.listAuditLogs.mockResolvedValue({ total: 1, items: [entry] })
+  configApi.getVersionComparison.mockResolvedValue(comparison)
+  const wrapper = await mountAudit()
+  expect(wrapper.get('.ant-table-tbody').text()).toContain('payment.yaml')
+  await wrapper.get('.ant-table-tbody button').trigger('click')
+  if (entry === publishAudit) expect(document.querySelector('.ant-drawer')?.textContent).toContain('payment.yaml（当前名称）')
+  expect(configApi.getVersionComparison).not.toHaveBeenCalled()
+  expect(comparisonButton()).toBeDefined()
+  comparisonButton()?.click()
+  await flushPromises()
+  expect(configApi.getVersionComparison).toHaveBeenCalledWith(3, 8)
+  const dialog = document.querySelector('.ant-modal')
+  expect(dialog?.querySelector('[aria-label="旧正式版本内容"]')?.textContent).toContain('pool: 10')
+  expect(dialog?.querySelector('[aria-label="当前查看版本内容"]')?.textContent).toContain('pool: 12')
+  expect(dialog?.querySelector('[contenteditable="true"]')).toBeNull()
+})
+
+it.each([
+  { entry: fileAudit, canRead: false, reason: '只有审计权限' },
+  { entry: { ...fileAudit, target_id: '3e1' }, canRead: true, reason: '文件 ID 不是十进制整数' },
+  { entry: { ...publishAudit, detail: { config_file_id: 3, version_id: 0 } }, canRead: true, reason: '缺少有效版本' },
+  { entry: { ...publishAudit, detail: { ...publishAudit.detail, version_unavailable: true } }, canRead: true, reason: '历史版本已不存在' },
+  { entry: { ...publishAudit, module: 'domain' }, canRead: true, reason: '其他模块' },
+])('$reason 时不显示版本差异入口', async ({ entry, canRead }) => {
+  api.listAuditLogs.mockResolvedValue({ total: 1, items: [entry] })
+  configApi.canRead = canRead
+  const wrapper = await mountAudit()
+  await wrapper.get('.ant-table-tbody button').trigger('click')
+  expect(document.querySelector('.ant-drawer')?.textContent).toContain('payment.yaml')
+  expect(comparisonButton()).toBeUndefined()
+  expect(configApi.getVersionComparison).not.toHaveBeenCalled()
+})
+
+it('保存草稿的审计详情按新增、修改和删除显示变更路径', async () => {
+  api.listAuditLogs.mockResolvedValue({ total: 1, items: [{ ...fileAudit, action: 'draft.save', detail: {
+    content_changed: true,
+    changes: [
+      { path: '/enabled', operation: 'added' },
+      { path: '/db/pool', operation: 'modified' },
+      { path: '/legacy', operation: 'removed' },
+    ],
+    changes_truncated: true,
+  } }] })
+  const wrapper = await mountAudit()
+  await wrapper.get('.ant-table-tbody button').trigger('click')
+  const changes = document.querySelector('.ant-drawer')?.textContent
+  expect(changes).toMatch(/新增\s*\/enabled/)
+  expect(changes).toMatch(/修改\s*\/db\/pool/)
+  expect(changes).toMatch(/删除\s*\/legacy/)
+  expect(changes).toContain('仅展示部分变更项')
+})
+
+it.each([false, true])('切换或关闭审计详情时忽略之前的版本差异请求（关闭=%s）', async (close) => {
+  api.listAuditLogs.mockResolvedValue({ total: 2, items: [fileAudit, { ...publishAudit, target_name: 'second.yaml' }] })
+  let finish!: (value: ConfigVersionComparison) => void
+  configApi.getVersionComparison.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  const wrapper = await mountAudit()
+  const rows = wrapper.findAll('.ant-table-tbody button')
+  await rows[0]!.trigger('click')
+  expect(comparisonButton()).toBeDefined()
+  comparisonButton()?.click()
+  if (close) document.querySelector<HTMLButtonElement>('.ant-drawer-close')!.click()
+  else await rows[1]!.trigger('click')
+  finish(comparison)
+  await flushPromises()
+  expect(document.querySelector('.ant-modal [aria-label="当前查看版本内容"]')).toBeNull()
 })
 
 it('主工具栏按关键词、模块、结果、单时间范围、更多筛选和导出排列', async () => {

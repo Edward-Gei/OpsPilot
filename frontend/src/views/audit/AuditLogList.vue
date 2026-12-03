@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 安全审计：组合检索 + 详情抽屉 + CSV/Excel 导出（audit:read / audit:export，AUDIT-02/03）
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import dayjs, { type Dayjs } from 'dayjs'
 import {
@@ -11,8 +11,10 @@ import {
   SearchOutlined,
 } from '@ant-design/icons-vue'
 import * as auditApi from '@/api/audit'
+import { getVersionComparison, type ConfigVersionComparison } from '@/api/applicationConfig'
 import { makeResizable, onResizeColumn } from '@/utils/table'
 import { useUserStore } from '@/stores/user'
+import ConfigVersionCompare from '@/views/application-config/ConfigVersionCompare.vue'
 
 const userStore = useUserStore()
 const canExport = userStore.hasPerm('audit:export')
@@ -175,9 +177,63 @@ const columns = ref(makeResizable([
 // ---------- 详情抽屉 ----------
 const detailOpen = ref(false)
 const detailRow = ref<auditApi.AuditLogItem | null>(null)
+const comparisonLoading = ref(false)
+const comparison = ref<ConfigVersionComparison | null>(null)
+let comparisonGeneration = 0
+
+function positiveId(value: unknown) {
+  const id = typeof value === 'string' && /^[0-9]+$/.test(value) ? Number(value) : value
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+const versionTarget = computed(() => {
+  const row = detailRow.value
+  if (!row || row.module !== 'config' || row.detail?.version_unavailable === true || !userStore.hasPerm('config:read')) return null
+  const fileId = positiveId(row.target_type === 'config_file' ? row.target_id :
+    row.target_type === 'config_task' ? row.detail?.config_file_id : null)
+  const versionId = positiveId(row.detail?.version_id)
+  return fileId === null || versionId === null ? null : { fileId, versionId }
+})
+
+const changeLabels = new Map([['added', '新增'], ['modified', '修改'], ['removed', '删除']])
+const draftChangeSummary = computed(() => {
+  const row = detailRow.value
+  if (row?.module !== 'config' || row.action !== 'draft.save' || !row.detail) return null
+  const { changes, content_changed, changes_truncated } = row.detail
+  const items = Array.isArray(changes) ? changes.flatMap((entry: { path?: unknown; operation?: unknown } | null) => {
+    if (typeof entry?.path !== 'string' || typeof entry.operation !== 'string') return []
+    const label = changeLabels.get(entry.operation)
+    return label ? [{ label, path: entry.path || '配置正文' }] : []
+  }) : []
+  if (!items.length && content_changed !== true) return null
+  return { items, truncated: changes_truncated === true }
+})
+
+/** 切换或关闭审计详情时，清除正文并忽略原记录的在途响应。 */
+function resetComparison() {
+  comparisonGeneration++
+  comparisonLoading.value = false
+  comparison.value = null
+}
+
+async function showVersionComparison() {
+  const target = versionTarget.value
+  if (!detailOpen.value || !target || comparisonLoading.value) return
+  const current = ++comparisonGeneration
+  comparisonLoading.value = true
+  try {
+    const data = await getVersionComparison(target.fileId, target.versionId)
+    if (current === comparisonGeneration && detailOpen.value && versionTarget.value) comparison.value = data
+  } catch {
+    /* 错误提示由拦截器统一弹出。 */
+  } finally {
+    if (current === comparisonGeneration) comparisonLoading.value = false
+  }
+}
 
 /** 打开单条审计详情（含 detail JSON 原文） */
 function openDetail(row: auditApi.AuditLogItem) {
+  resetComparison()
   detailRow.value = row
   detailOpen.value = true
 }
@@ -205,7 +261,10 @@ async function onExport(format: 'csv' | 'xlsx') {
 }
 
 onMounted(refreshAll)
-onBeforeUnmount(() => { generation++ })
+onBeforeUnmount(() => {
+  generation++
+  resetComparison()
+})
 </script>
 
 <template>
@@ -328,7 +387,7 @@ onBeforeUnmount(() => { generation++ })
     </a-table>
 
     <!-- 详情抽屉：完整字段 + detail JSON 原文 -->
-    <a-drawer v-model:open="detailOpen" title="审计详情" :width="520">
+    <a-drawer v-model:open="detailOpen" title="审计详情" :width="520" @close="resetComparison">
       <a-descriptions v-if="detailRow" :column="1" bordered size="small" class="op-desc-table">
         <a-descriptions-item label="时间">
           {{ detailRow.created_at ? new Date(detailRow.created_at).toLocaleString() : '—' }}
@@ -345,18 +404,41 @@ onBeforeUnmount(() => { generation++ })
         <a-descriptions-item label="动作">{{ detailRow.action }}</a-descriptions-item>
         <a-descriptions-item label="对象类型">{{ detailRow.target_type || '—' }}</a-descriptions-item>
         <a-descriptions-item label="对象 ID">{{ detailRow.target_id || '—' }}</a-descriptions-item>
-        <a-descriptions-item label="对象名称">{{ detailRow.target_name || '—' }}</a-descriptions-item>
+        <a-descriptions-item label="对象名称">
+          {{ detailRow.target_name || '—' }}<span v-if="detailRow.target_name && detailRow.module === 'config' && detailRow.detail?.target_name_is_current === true">（当前名称）</span>
+        </a-descriptions-item>
         <a-descriptions-item label="结果">
           <a-tag :color="detailRow.result === 'success' ? 'success' : 'error'">
             {{ detailRow.result === 'success' ? '成功' : '失败' }}
           </a-tag>
         </a-descriptions-item>
+        <a-descriptions-item v-if="versionTarget" label="配置版本">
+          <a-button size="small" class="op-btn-cyan" :loading="comparisonLoading" @click="showVersionComparison">
+            <template #icon><EyeOutlined /></template>查看版本差异
+          </a-button>
+        </a-descriptions-item>
       </a-descriptions>
+      <template v-if="draftChangeSummary">
+        <div class="detail-label">变更项</div>
+        <ul v-if="draftChangeSummary.items.length" class="detail-change-list">
+          <li v-for="(item, index) in draftChangeSummary.items" :key="index">
+            {{ item.label }} <code>{{ item.path }}</code>
+          </li>
+        </ul>
+        <div v-else>配置正文有变更</div>
+        <div v-if="draftChangeSummary.truncated">仅展示部分变更项</div>
+      </template>
       <template v-if="detailRow?.detail">
         <div class="detail-label">变更明细 / 上下文</div>
         <pre class="detail-json">{{ JSON.stringify(detailRow.detail, null, 2) }}</pre>
       </template>
     </a-drawer>
+    <a-modal :open="detailOpen && !!versionTarget && !!comparison" centered :width="'min(1400px, calc(100vw - 32px))'"
+      :title="`版本 v${comparison?.version_no ?? ''} 变更对照`"
+      :body-style="{ maxHeight: 'calc(100vh - 180px)', overflowY: 'auto' }" @cancel="resetComparison">
+      <ConfigVersionCompare v-if="detailOpen && versionTarget && comparison" :comparison="comparison" />
+      <template #footer><a-button @click="resetComparison">关闭</a-button></template>
+    </a-modal>
   </div>
 </template>
 
@@ -410,6 +492,11 @@ onBeforeUnmount(() => { generation++ })
 .detail-label {
   margin: 16px 0 8px;
   font-weight: 600;
+}
+.detail-change-list {
+  margin-block: 0 8px;
+  padding-inline-start: 20px;
+  overflow-wrap: anywhere;
 }
 .detail-json {
   background: var(--op-fill-quaternary, #f5f5f5);

@@ -403,11 +403,12 @@ async def save_draft(
     actor: User = Depends(require_perm("config:write")),
 ) -> dict:
     perms = await rbac_service.get_user_perms(session, actor.id)
-    await application_config_service.save_draft(
+    file, changes = await application_config_service.save_draft(
         session, file_id, req.content, actor_id=actor.id, can_read_secret="secret:read" in perms,
     )
     audit.log(module="config", action="draft.save", actor_id=actor.id, actor_name=actor.username,
-              source_ip=get_client_ip(request), target_type="config_file", target_id=str(file_id))
+              source_ip=get_client_ip(request), target_type="config_file", target_id=str(file_id),
+              target_name=file.name, detail=changes)
     return ok()
 
 
@@ -418,9 +419,9 @@ async def discard_draft(
     session: DbSession,
     actor: User = Depends(require_perm("config:write")),
 ) -> dict:
-    await application_config_service.discard_draft(session, file_id)
+    file = await application_config_service.discard_draft(session, file_id)
     audit.log(module="config", action="draft.discard", actor_id=actor.id, actor_name=actor.username,
-              source_ip=get_client_ip(request), target_type="config_file", target_id=str(file_id))
+              source_ip=get_client_ip(request), target_type="config_file", target_id=str(file_id), target_name=file.name)
     return ok()
 
 
@@ -506,9 +507,7 @@ async def submit_candidate(
     actor: User = Depends(require_perm("config:write")),
 ) -> dict:
     version = await application_config_service.submit_candidate(session, file_id, actor.id)
-    audit.log(module="config", action="candidate.submit", actor_id=actor.id, actor_name=actor.username,
-              source_ip=get_client_ip(request), target_type="config_file", target_id=str(file_id),
-              detail={"version_no": version.version_no, "approval_role_id": version.approval_role_id})
+    await _audit_candidate(session, request, actor, version, "candidate.submit")
     return ok(application_config_service.version_to_dict(version))
 
 
@@ -522,9 +521,7 @@ async def approve_candidate(file_id: int, version_id: int, request: Request, ses
         session, file_id, version_id,
         application_config_service.ConfigActor(actor.id, actor.username, get_client_ip(request)),
     )
-    audit.log(module="config", action="candidate.approve", actor_id=actor.id, actor_name=actor.username,
-              source_ip=get_client_ip(request), target_type="config_file", target_id=str(file_id),
-              detail={"version_no": version.version_no, "approval_role_id": version.approval_role_id})
+    await _audit_candidate(session, request, actor, version, "candidate.approve")
     return ok(application_config_service.version_to_dict(version))
 
 
@@ -555,10 +552,17 @@ async def reject_candidate(
     version = await application_config_service.decide_candidate(
         session, file_id, version_id, actor.id, approved=False, reason=req.reason,
     )
-    audit.log(module="config", action="candidate.reject", actor_id=actor.id, actor_name=actor.username,
-              source_ip=get_client_ip(request), target_type="config_file", target_id=str(file_id),
-              detail={"version_no": version.version_no, "approval_role_id": version.approval_role_id})
+    await _audit_candidate(session, request, actor, version, "candidate.reject")
     return ok(application_config_service.version_to_dict(version))
+
+
+async def _audit_candidate(session: DbSession, request: Request, actor: User, version: ConfigVersion, action: str) -> None:
+    """候选动作保留文件名称快照和版本引用，正文由版本对照接口按权限读取。"""
+    file = await application_config_service.get_config_file(session, version.config_file_id)
+    audit.log(module="config", action=action, actor_id=actor.id, actor_name=actor.username,
+              source_ip=get_client_ip(request), target_type="config_file", target_id=str(file.id), target_name=file.name,
+              detail={"version_id": version.id, "version_no": version.version_no,
+                      "approval_role_id": version.approval_role_id})
 
 
 @router.post("/files/{file_id}/sync", summary="手动同步远端配置", status_code=202)

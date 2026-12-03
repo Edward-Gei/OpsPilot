@@ -583,8 +583,10 @@ async def _finish_single_task(session: AsyncSession, task: ConfigTask, config_fi
     await session.commit()
     audit.log(module="config", action=f"task.{task.kind}.complete", actor_id=task.created_by,
               actor_name=task.actor_name, source_ip=task.source_ip, target_type="config_task",
-              target_id=str(task.id), result="success" if task.status == "success" else "failed",
-              detail={"config_file_id": task.config_file_id, "status": task.status})
+              target_id=str(task.id), target_name=config_file.name if config_file else None,
+              result="success" if task.status == "success" else "failed",
+              detail={"config_file_id": task.config_file_id, "status": task.status,
+                      "version_id": task.config_version_id})
 
 
 async def _create_single_task(session, file_id: int, kind: str, actor: ConfigActor, version_id: int | None = None,
@@ -619,7 +621,7 @@ async def _create_single_task(session, file_id: int, kind: str, actor: ConfigAct
     await session.flush()
     await session.refresh(task)
     audit.log(module="config", action=f"task.{kind}.create", actor_id=actor.id, actor_name=actor.name,
-              source_ip=actor.source_ip, target_type="config_task", target_id=str(task.id),
+              source_ip=actor.source_ip, target_type="config_task", target_id=str(task.id), target_name=config_file.name,
               detail={"config_file_id": file_id, "version_id": version_id,
                       "confirmed_snapshot_id": confirmed_snapshot_id})
     return task
@@ -714,6 +716,6 @@ async def import_latest_external_snapshot(session: AsyncSession, file_id: int, a
     await session.flush()
     await session.refresh(version)
     audit.log(module="config", action="drift.import", actor_id=actor.id, actor_name=actor.name,
-              source_ip=actor.source_ip, target_type="config_file", target_id=str(file_id),
-              detail={"version_no": version.version_no})
+              source_ip=actor.source_ip, target_type="config_file", target_id=str(file_id), target_name=config_file.name,
+              detail={"version_id": version.id, "version_no": version.version_no})
     return version

@@ -140,6 +140,41 @@ def redact_content(content: NormalizedContent, can_read_secret: bool) -> str:
     return _render_values(content, _redact_value(content.structured))
 
 
+def summarize_content_changes(before: NormalizedContent, after: NormalizedContent) -> dict:
+    """审计只记录变更路径和操作类型。数组以整个字段为单位，避免持久化正文。"""
+    changes: list[dict[str, str]] = []
+    missing = object()
+    truncated = False
+
+    def collect(old: Any, new: Any, path: str, *, sensitive: bool = False) -> None:
+        nonlocal truncated
+        if not sensitive and isinstance(old, dict) and isinstance(new, dict):
+            for key in sorted(old.keys() | new.keys()):
+                part = key.replace("~", "~0").replace("/", "~1")
+                collect(old.get(key, missing), new.get(key, missing), f"{path}/{part}",
+                        sensitive=_is_sensitive_key(key))
+                if truncated:
+                    break
+            return
+        if old is missing:
+            operation = "added"
+        elif new is missing:
+            operation = "removed"
+        elif json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True):
+            operation = "modified"
+        else:
+            return
+        if len(changes) == 50:
+            truncated = True
+            return
+        changes.append({"path": path if len(path) <= 200 else path[:199] + "…", "operation": operation})
+
+    content_changed = before.text != after.text
+    if content_changed and after.format != "text":
+        collect(before.structured, after.structured, "")
+    return {"content_changed": content_changed, "changes": changes, "changes_truncated": truncated}
+
+
 def merge_redacted_update(
     baseline: NormalizedContent,
     content_format: str,

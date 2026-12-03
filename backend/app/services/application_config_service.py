@@ -38,6 +38,7 @@ from app.services import notify_service
 from app.services.config_content_service import (
     merge_redacted_update,
     redact_content,
+    summarize_content_changes,
     validate_and_normalize_content,
 )
 from app.services.credential_service import get_credential_or_404
@@ -508,13 +509,13 @@ def _normalize_base_url(base_url: str) -> str:
     return base_url.strip().rstrip("/")
 
 
-async def get_or_create_draft(session: AsyncSession, file_id: int, actor_id: int) -> ConfigDraft:
+async def get_or_create_draft(session: AsyncSession, config_file: ConfigFile, actor_id: int) -> ConfigDraft:
     """按当前正式基线建立唯一草稿；首次未发布文件延用创建时的草稿。"""
-    config_file = await get_config_file(session, file_id)
+    file_id = config_file.id
     if config_file.status != ConfigFileStatus.ACTIVE.value:
         raise Errors.rejected("已归档配置文件不可编辑")
     draft = (await session.execute(
-        select(ConfigDraft).where(ConfigDraft.config_file_id == file_id)
+        select(ConfigDraft).where(ConfigDraft.config_file_id == file_id).with_for_update()
     )).scalar_one_or_none()
     if draft is not None:
         return draft
@@ -538,9 +539,13 @@ async def save_draft(
     *,
     actor_id: int,
     can_read_secret: bool,
-) -> ConfigDraft:
-    config_file = await get_config_file(session, file_id)
-    draft = await get_or_create_draft(session, file_id, actor_id)
+) -> tuple[ConfigFile, dict]:
+    """从实际落库的前后草稿生成审计摘要，保留占位符合并后的真实结果。"""
+    # 文件行覆盖首次创建草稿的场景，草稿行用当前读取得最近一次保存。
+    config_file = await session.get(ConfigFile, file_id, with_for_update=True)
+    if config_file is None:
+        raise Errors.not_found("配置文件不存在")
+    draft = await get_or_create_draft(session, config_file, actor_id)
     try:
         current = validate_and_normalize_content(config_file.content_format, decrypt_text(draft.content_enc))
         content = (
@@ -552,12 +557,13 @@ async def save_draft(
     draft.content_enc = encrypt_text(content.text)
     draft.updated_by = actor_id
     await session.flush()
-    return draft
+    return config_file, summarize_content_changes(current, content)
 
 
-async def discard_draft(session: AsyncSession, file_id: int) -> None:
-    await get_config_file(session, file_id)
+async def discard_draft(session: AsyncSession, file_id: int) -> ConfigFile:
+    config_file = await get_config_file(session, file_id)
     await session.execute(delete(ConfigDraft).where(ConfigDraft.config_file_id == file_id))
+    return config_file
 
 
 async def draft_to_dict(session: AsyncSession, file_id: int, actor_id: int, can_read_secret: bool) -> dict:

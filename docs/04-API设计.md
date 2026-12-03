@@ -286,7 +286,11 @@
 
 安全审计页面的模块列表、详情及筛选使用中文名称，筛选值仍提交原始模块编码。当前写入模块为 `auth`（认证）、`user`（用户）、`cmdb`（资产）、`job`（作业管理）、`domain`（域名管理）、`config`（应用配置）、`ticket`（工单）、`execution`（执行）、`notify`（通知）、`system`（系统）、`audit`（审计）；筛选兼容 `role`（角色）、`credential`（凭据）、`template`（模板）历史编码。
 
-审计列表与导出共用 `keyword` 筛选语义；对象列显示名称时不按隐藏的对象 ID 命中。原有仅匹配对象名称的 `keyword` 语义已扩展。
+审计列表与导出共用 `keyword` 筛选语义。对象名称已记录在审计快照中时按名称匹配，否则按对象 ID 匹配。原有仅匹配对象名称的 `keyword` 语义已扩展。
+
+应用配置的文件、草稿、候选版本、同步、发布和漂移导入审计保存操作时的文件名称。草稿保存通过 `detail.content_changed` 标记正文是否变化，在 `detail.changes` 中记录新增、删除或修改的配置项（`operation` 为 `added`、`removed` 或 `modified`）。`path` 使用 JSON Pointer，空字符串代表根节点，过长路径截断显示。数组按整个配置项记录，敏感字段的变更只记录该字段路径和操作类型。纯文本和仅格式或注释变化只标记正文变化。变更摘要最多 50 项，超出时 `detail.changes_truncated` 为 `true`。审计摘要仅保留路径和操作类型，候选版本、发布任务和漂移导入可用 `detail.version_id` 打开版本对照。读取对照需要 `config:read`，正文按 `secret:read` 脱敏。
+
+历史记录能关联到现有文件时，列表可补显示当前文件名，`detail.target_name_is_current` 为 `true`。可确定的版本 ID 也会补充到列表。若已有版本 ID 指向已删除的版本，列表保留该 ID，并将 `detail.version_unavailable` 标记为 `true`，页面隐藏对照入口。检索和导出使用已保存的审计快照，历史草稿缺失的变更明细无法恢复。
 
 ## 11. 系统、工作台和搜索
 
