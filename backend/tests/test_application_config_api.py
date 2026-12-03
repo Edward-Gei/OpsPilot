@@ -5,7 +5,8 @@ from datetime import datetime
 from sqlalchemy import delete, select
 
 from app.config_providers.nacos import NacosAdapter
-from app.models.application_config import ConfigFile, ConfigTask, ConfigVersion
+from app.core.security import encrypt_text
+from app.models.application_config import ConfigDraft, ConfigFile, ConfigTask, ConfigVersion
 from app.models.auth import Permission, Role, RolePermission, User, UserRole
 from app.models.cmdb import Application
 
@@ -13,6 +14,81 @@ from tests.conftest import auth_header, login_for_tokens
 
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_search_config_contents_filters_formal_versions_before_paginating(client, db_factory, seed):
+    async with db_factory() as session:
+        for name, instance, text, timestamp in (
+            ("search-old", 1, "pool: Batch-配置", 1),
+            ("search-miss", 1, "pool: unrelated", 2),
+            ("search-new", 1, "pool: batch-配置", 3),
+            ("search-other", 2, "pool: batch-配置", 4),
+            ("search-unpublished", 1, None, 5),
+        ):
+            file = ConfigFile(name=name, platform_instance_id=instance, locator={}, locator_key=name,
+                              content_format="yaml", approval_role_id=seed["roles"]["ops"],
+                              last_synced_at=datetime(2026, 10, timestamp))
+            session.add(file)
+            await session.flush()
+            if text is not None:
+                version = ConfigVersion(config_file_id=file.id, version_no=1, source="external_import",
+                                        status="published", content_enc=encrypt_text(text))
+                session.add(version)
+                await session.flush()
+                file.current_version_id = version.id
+                session.add(ConfigVersion(config_file_id=file.id, version_no=2, source="opspilot_publish",
+                                          status="pending_approval", content_enc=encrypt_text("pool: candidate-only")))
+            session.add(ConfigDraft(config_file_id=file.id, content_enc=encrypt_text("pool: draft-only"),
+                                    updated_by=seed["users"]["ops1"]))
+        await session.commit()
+    path = "/api/v1/application-configs/files/search"
+    headers = auth_header(await login_for_tokens(client, "ops1"))
+    filters = {"keyword": "search-", "platform_instance_id": 1, "sort_by": "last_synced_at", "page_size": 1}
+    for page, expected in ((1, "search-new"), (2, "search-old"), (3, None)):
+        body = (await client.post(path, headers=headers, json={**filters, "page": page,
+                                  "content_keyword": " BATCH-配置 "})).json()
+        assert body["code"] == 0
+        assert body["data"]["total"] == 2
+        assert [row["name"] for row in body["data"]["items"]] == ([expected] if expected else [])
+        assert "Batch-配置" not in str(body)
+    for keyword in ("draft-only", "candidate-only", "batch-%", "search-old"):
+        response = await client.post(path, headers=headers, json={"content_keyword": keyword})
+        assert response.json()["data"]["total"] == 0
+
+
+async def test_search_config_contents_uses_config_and_secret_read_permissions(client, db_factory, seed):
+    async with db_factory() as session:
+        for name, fmt, content in (
+            ("structured", "yaml", "# hidden-note\npassword:\n  private-child: hidden-password\n"
+             "endpoint: https://example.test/?signature=hidden-signature\nlabel: public-value\n"),
+            ("plain", "text", "hidden-text"),
+        ):
+            file = ConfigFile(name=name, platform_instance_id=1, locator={}, locator_key=name,
+                              content_format=fmt, approval_role_id=seed["roles"]["ops"])
+            session.add(file)
+            await session.flush()
+            version = ConfigVersion(config_file_id=file.id, version_no=1, source="external_import",
+                                    status="published", content_enc=encrypt_text(content))
+            session.add(version)
+            await session.flush()
+            file.current_version_id = version.id
+        secret = (await session.execute(select(Permission.id).where(Permission.code == "secret:read"))).scalar_one()
+        await session.execute(delete(RolePermission).where(RolePermission.role_id == seed["roles"]["ops"],
+                                                             RolePermission.permission_id == secret))
+        await session.commit()
+    path = "/api/v1/application-configs/files/search"
+    admin = auth_header(await login_for_tokens(client, "admin"))
+    ops = auth_header(await login_for_tokens(client, "ops1"))
+    for keyword in ("hidden-password", "hidden-signature", "hidden-text", "hidden-note", "private-child"):
+        assert (await client.post(path, headers=admin, json={"content_keyword": keyword})).json()["data"]["total"] == 1
+        assert (await client.post(path, headers=ops, json={"content_keyword": keyword})).json()["data"]["total"] == 0
+    for keyword in ("__OPSPILOT_SECRET_PLACEHOLDER__", "********"):
+        assert (await client.post(path, headers=ops, json={"content_keyword": keyword})).json()["data"]["total"] == 0
+    assert (await client.post(path, headers=ops, json={"content_keyword": "public-value"})).json()["data"]["total"] == 1
+    no_access = await client.post(path, json={"content_keyword": "public-value"})
+    assert no_access.json()["code"] != 0
+    for invalid in (" ", "x" * 257, "\0"):
+        assert (await client.post(path, headers=ops, json={"content_keyword": invalid})).json()["code"] != 0
 
 
 async def test_version_records_include_names_times_and_latest_publish_failure(client, db_factory, seed):

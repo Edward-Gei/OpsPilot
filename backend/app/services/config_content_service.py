@@ -140,6 +140,32 @@ def redact_content(content: NormalizedContent, can_read_secret: bool) -> str:
     return _render_values(content, _redact_value(content.structured))
 
 
+def content_matches_keyword(content_format: str, raw: str, keyword: str, can_read_secret: bool) -> bool:
+    """按读取权限匹配正文，脱敏搜索不把遮罩或注释当作配置项。"""
+    if can_read_secret:
+        return keyword in raw.casefold()
+    if content_format == "text":
+        return False
+
+    def matches(value: Any) -> bool:
+        if isinstance(value, dict):
+            return any(keyword in key.casefold() or (not _is_sensitive_key(key) and matches(item))
+                       for key, item in value.items())
+        if isinstance(value, list):
+            return any(matches(item) for item in value)
+        if isinstance(value, str):
+            # 连接 URL 可能以 user:password@host 的形式携带凭据。
+            try:
+                parsed = urlsplit(value)
+            except ValueError:
+                return False
+            return (value != SECRET_PLACEHOLDER and parsed.username is None and not _is_sensitive_url(value)
+                    and keyword in value.casefold())
+        return keyword in json.dumps(value).casefold()
+
+    return matches(validate_and_normalize_content(content_format, raw).structured)
+
+
 def summarize_content_changes(before: NormalizedContent, after: NormalizedContent) -> dict:
     """审计只记录变更路径和操作类型。数组以整个字段为单位，避免持久化正文。"""
     changes: list[dict[str, str]] = []

@@ -358,6 +358,7 @@ database:read database:write database:import database:delete database:query data
 | POST | `/discover`、`/import-tasks` | `config:write` | 发现远端资源、创建多选接入任务；任务返回 `202` |
 | GET | `/import-tasks` | `config:read` | 最近 20 项接入任务及逐项结果 |
 | GET/POST | `/files` | `config:read` / `config:write` | 分页列表（可用 `file_id` 精确筛选）、手工新建本地配置与草稿 |
+| POST | `/files/search` | `config:read` | 按当前正式正文搜索配置文件 |
 | GET/PUT | `/files/{id}` | `config:read` / `config:write` | 详情、名称、审批角色与 CMDB 多对多关联 |
 | POST/DELETE | `/files/{id}/archive`、`/files/{id}` | `config:delete` | 先归档，再删除本地记录；永不删除远端 |
 | GET/PUT/DELETE | `/files/{id}/draft` | `config:read` / `config:write` | 读取、保存、丢弃草稿 |
@@ -370,6 +371,10 @@ database:read database:write database:import database:delete database:query data
 | GET | `/tasks/{id}`、`/files/{id}/tasks` | `config:read` | 查询任务逐项进度、单文件最近 50 项任务摘要 |
 
 `GET /files` 支持 `keyword` 匹配配置文件名、平台实例、远端定位值、格式、关联应用数、审批角色、当前版本和状态显示文案，不检索配置正文；另可用 `file_id` 按 ID 精确筛选、`platform_instance_id` 筛选实例、`status` 筛选标签（`clean` 一致、`drifted` 存在漂移、`remote_missing` 远端缺失、`sync_failed` 同步失败、`unpublished` 待首次发布、`archived` 已归档）。筛选可组合，计数和分页均基于筛选结果；归档优先于漂移状态，一致仅包含已有正式版本的活跃文件。`sort_by=last_synced_at` 配合 `sort_order=asc|desc` 按最近同步时间排序，未同步记录始终置后，同时间按 ID 降序；未指定排序字段时保持 ID 降序。应用详情中的关联配置文件进入配置文件列表，搜索框显示文件名且仅列出该文件，不自动进入查看详情。
+
+列表工具栏的「高级搜索」在下方展开配置项搜索框。输入搜索词后按回车提交，点击清空按钮立即恢复普通列表。收起时保留输入和当前查询结果，重新展开时显示原搜索词。`POST /files/search` 在 JSON 请求体中接收与 `GET /files` 同名的筛选、排序和分页参数，以及必填的 `content_keyword`。搜索词去除首尾空白后须为 1–256 个字符，不能包含空字符（NUL）。搜索忽略大小写，按字面子串匹配。正文搜索词不进入 URL 或浏览器缓存。
+
+搜索范围是每个文件的当前正式正文。未发布文件、草稿、审批候选和历史版本不参与匹配。拥有 `secret:read` 可检索完整正文。其他用户可匹配结构化配置中的可见键和值，敏感键的值及其子树、带凭据的 URL 值、注释、脱敏占位符和纯文本正文不参与匹配。匹配完成后再分页，响应与 `GET /files` 相同。
 
 文件格式限定 `properties`、YAML、JSON、TEXT 和 Consul KV；仅生产环境。正文响应基于 `secret:read` 脱敏，敏感键、服务账号 JSON 字符串和带签名/令牌参数的 URL 用占位符隐藏；无密钥权限的编辑只能保留这些既有值。任务错误和审计不包含正文与凭据。
 版本比较响应包含 `version_id`、`version_no`、`content_format`、`content`、`base_version_id`、`base_version_no`、`base_content` 和 `has_changes`。审批正文接口额外保留 `file_id`、`file_name`。生成候选或导入漂移时冻结当前正式版本作为基准，跳过未生效候选；无旧正式版本时基准 ID/版本号为空、正文为空字符串。双方保留注释，`has_changes` 根据原始正文判断，敏感值脱敏后内容相同仍提示存在隐藏变更。历史版本不会随后续发布切换基准。旧数据由迁移 `0024` 按现存发布时间和版本号回填；此前重新发布已覆盖的发布时间无法完整还原，因此旧记录的回填仅使用仍留存的时间信息。

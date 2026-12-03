@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { CloudSyncOutlined, DeleteOutlined, EditOutlined, FileTextOutlined, PlusOutlined, SearchOutlined, SettingOutlined } from '@ant-design/icons-vue'
+import { CloudSyncOutlined, DeleteOutlined, DownOutlined, EditOutlined, FileTextOutlined, PlusOutlined, SearchOutlined, SettingOutlined, UpOutlined } from '@ant-design/icons-vue'
 import * as configApi from '@/api/applicationConfig'
 import { useUserStore } from '@/stores/user'
 import { makeResizable, onResizeColumn } from '@/utils/table'
@@ -24,6 +24,10 @@ const total = ref(0)
 const focusedFileId = ref<number | undefined>()
 const focusedFileName = ref('')
 const keywordDraft = ref('')
+const contentSearchOpen = ref(false)
+const contentKeywordDraft = ref('')
+const contentKeyword = ref('')
+let contentComposing = false
 let listRequestId = 0
 let keywordEdited = false
 const query = reactive({
@@ -67,7 +71,7 @@ function saveQuery() {
   const key = cacheKey()
   if (!key) return
   try {
-    sessionStorage.setItem(key, JSON.stringify({ ...query,
+    sessionStorage.setItem(key, JSON.stringify({ ...query, page: contentKeyword.value ? 1 : query.page,
       file_id: focusedFileId.value, file_name: focusedFileName.value || undefined }))
   } catch {
     /* 缓存不可用时继续正常查询。 */
@@ -126,17 +130,28 @@ function statusText(file: configApi.ConfigFileBrief) {
 async function load() {
   saveQuery()
   const requestId = ++listRequestId
+  const submittedContent = contentKeyword.value
   loading.value = true
   try {
-    const data = await configApi.listConfigFiles({
+    const params: configApi.ConfigFileQuery = {
       page: query.page, page_size: query.page_size, keyword: query.keyword || undefined,
       file_id: focusedFileId.value,
       platform_instance_id: query.platform_instance_id, status: query.status,
       sort_by: query.sort_by, sort_order: query.sort_order,
-    })
+    }
+    const data = submittedContent
+      ? await configApi.searchConfigFiles({ ...params, content_keyword: submittedContent })
+      : await configApi.listConfigFiles(params)
     if (requestId === listRequestId) {
       items.value = data.items
       total.value = data.total
+    }
+  } catch (error) {
+    if (!submittedContent) throw error
+    // 请求层统一提示搜索错误，清除当前查询的上一批结果。
+    if (requestId === listRequestId) {
+      items.value = []
+      total.value = 0
     }
   } finally {
     if (requestId === listRequestId) loading.value = false
@@ -157,6 +172,26 @@ function onKeywordChange(event: Event) {
   keywordEdited = true
   if (event.type === 'click' || (focusedFileId.value !== undefined && keywordDraft.value !== focusedFileName.value)) onSearch()
 }
+
+/** 正文条件只在当前页面有效，清空时回到普通列表。 */
+function applyContentSearch(event?: KeyboardEvent) {
+  if (event && (contentComposing || event.isComposing)) return
+  const keyword = contentKeywordDraft.value.trim()
+  if (keyword === contentKeyword.value && (!event || !keyword || loading.value)) return
+  contentKeyword.value = keyword
+  query.page = 1
+  void load()
+}
+
+function onContentKeywordChange(event: Event) {
+  if (event.type === 'click') applyContentSearch()
+}
+
+function toggleContentSearch() {
+  contentSearchOpen.value = !contentSearchOpen.value
+  contentComposing = false
+}
+
 function onFilterChange() {
   query.page = 1
   void load()
@@ -318,6 +353,7 @@ onMounted(() => {
   void loadInstances()
 })
 onBeforeUnmount(() => {
+  listRequestId++
   for (const fileId of syncPollTimers.keys()) stopSyncPolling(fileId)
   syncTaskIds.clear()
   syncingIds.clear()
@@ -341,10 +377,24 @@ onBeforeUnmount(() => {
         :loading="instanceLoading" @change="onFilterChange" @dropdown-visible-change="(open: boolean) => { if (open) void loadInstances() }" />
       <a-select v-model:value="query.status" class="config-filter" allow-clear
         placeholder="状态" aria-label="状态筛选" :options="statusOptions" @change="onFilterChange" />
+      <a-button :aria-expanded="contentSearchOpen" aria-controls="config-advanced-search"
+        @click="toggleContentSearch">
+        高级搜索
+        <UpOutlined v-if="contentSearchOpen" class="config-search-arrow" aria-hidden="true" />
+        <DownOutlined v-else class="config-search-arrow" aria-hidden="true" />
+      </a-button>
       <div class="config-toolbar-actions">
         <a-button v-if="canManageInstances" class="op-btn-cyan" @click="instanceOpen = true"><SettingOutlined />平台实例</a-button>
         <a-button v-if="canWrite" type="primary" @click="newOpen = true"><PlusOutlined />新建配置文件</a-button>
       </div>
+    </div>
+    <div v-if="contentSearchOpen" id="config-advanced-search" class="config-toolbar">
+      <a-input v-model:value="contentKeywordDraft" class="config-search" allow-clear
+        placeholder="搜索配置项" aria-label="搜索配置项" :maxlength="256" autocomplete="off" :spellcheck="false"
+        @change="onContentKeywordChange" @press-enter="applyContentSearch"
+        @compositionstart="contentComposing = true" @compositionend="contentComposing = false">
+        <template #prefix><SearchOutlined /></template>
+      </a-input>
     </div>
     <a-table :columns="columns" :data-source="items" row-key="id" bordered :loading="loading"
       :scroll="{ x: 1500 }"
@@ -398,6 +448,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .config-toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
 .config-search { width: min(300px, 100%); }
+.config-search-arrow { font-size: 12px; }
 .config-filter { width: 140px; max-width: 100%; }
 .config-toolbar-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-left: auto; }
 .locator-value { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

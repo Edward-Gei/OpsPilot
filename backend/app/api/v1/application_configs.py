@@ -15,12 +15,14 @@ from app.models.job import Credential
 from app.models.application_config import ConfigPlatformInstance, ConfigTask, ConfigVersion
 from app.schemas.application_config import (
     ConfigFileCreateRequest,
+    ConfigContentSearchRequest,
     ConfigDraftUpdateRequest,
     ConfigCandidateRejectRequest,
     ConfigPublishRequest,
     ConfigDiscoverRequest,
     ConfigImportTaskCreateRequest,
     ConfigFileMetadataRequest,
+    ConfigListStatus,
     PlatformInstanceCreateRequest,
     PlatformInstanceUpdateRequest,
 )
@@ -220,7 +222,7 @@ async def list_config_files(
     keyword: str | None = None,
     file_id: int | None = Query(None, ge=1),
     platform_instance_id: int | None = Query(None, ge=1),
-    status: Literal["clean", "drifted", "remote_missing", "sync_failed", "unpublished", "archived"] | None = None,
+    status: ConfigListStatus | None = None,
     sort_by: Literal["last_synced_at"] | None = None,
     sort_order: Literal["asc", "desc"] = "desc",
 ) -> dict:
@@ -230,6 +232,22 @@ async def list_config_files(
     )
     return ok({"items": [await _file_data(session, item) for item in rows], "total": total,
                "page": page, "page_size": page_size})
+
+
+@router.post("/files/search", summary="搜索配置文件当前正式正文")
+async def search_config_contents(
+    req: ConfigContentSearchRequest,
+    session: DbSession,
+    actor: User = Depends(require_perm("config:read")),
+) -> dict:
+    if "\x00" in req.content_keyword:
+        raise Errors.param("配置项搜索词不能包含空字符")
+    perms = await rbac_service.get_user_perms(session, actor.id)
+    rows, total = await application_config_service.list_config_files(
+        session, **req.model_dump(), can_read_secret="secret:read" in perms,
+    )
+    return ok({"items": [await _file_data(session, item) for item in rows], "total": total,
+               "page": req.page, "page_size": req.page_size})
 
 
 @router.get("/platform-instances/{instance_id}/namespaces", summary="获取 Nacos 命名空间选项")

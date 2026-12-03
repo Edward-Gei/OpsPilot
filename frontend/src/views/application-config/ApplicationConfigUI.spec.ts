@@ -19,7 +19,7 @@ const api = vi.hoisted(() => ({
   userId: 7,
   getConfigFile: vi.fn(), getDriftView: vi.fn(), listVersions: vi.fn(),
   importDrift: vi.fn(), publishVersion: vi.fn(), getConfigTask: vi.fn(),
-  listConfigFiles: vi.fn(), listConfigImportTasks: vi.fn(), syncConfigFile: vi.fn(),
+  listConfigFiles: vi.fn(), searchConfigFiles: vi.fn(), listConfigImportTasks: vi.fn(), syncConfigFile: vi.fn(),
   listPlatformInstances: vi.fn(), listApprovalRoles: vi.fn(), listCmdbApplications: vi.fn(),
   listNacosNamespaces: vi.fn(), discoverConfigResources: vi.fn(), createConfigFile: vi.fn(),
   getDraft: vi.fn(), saveDraft: vi.fn(), discardDraft: vi.fn(), submitCandidate: vi.fn(),
@@ -75,6 +75,7 @@ beforeEach(() => {
   api.getDriftView.mockResolvedValue(drift)
   api.listVersions.mockResolvedValue({ items: [{ id: 6, version_no: 6, status: 'published' }] })
   api.listConfigFiles.mockResolvedValue({ items: [file(1), file(2)], total: 2 })
+  api.searchConfigFiles.mockResolvedValue({ items: [file(2)], total: 1 })
   api.listConfigImportTasks.mockResolvedValue({ items: [] })
   api.listPlatformInstances.mockResolvedValue({ items: [
     { id: 1, name: 'nacos-a', provider: 'nacos', enabled: true },
@@ -549,6 +550,115 @@ describe('漂移确认', () => {
 })
 
 describe('列表同步', () => {
+  it('高级搜索按回车查询正文并组合其他条件，折叠保留结果和输入', async () => {
+    sessionStorage.setItem('opspilot:app-config-list:7', JSON.stringify({
+      page: 3, page_size: 20, keyword: 'test', status: 'drifted',
+    }))
+    const wrapper = mount(ApplicationConfigList, {
+      global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } },
+    })
+    await flushPromises()
+    vi.useFakeTimers()
+    try {
+      const toggle = wrapper.get('button[aria-controls="config-advanced-search"]')
+      expect(toggle.text()).toContain('高级搜索')
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      const collapsedIcon = toggle.find('[data-icon="down"]').exists()
+      expect(wrapper.find('input[aria-label="搜索配置项"]').exists()).toBe(false)
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe('true')
+      const expandedIcon = toggle.find('[data-icon="up"]').exists()
+      const input = wrapper.get('input[aria-label="搜索配置项"]')
+      await input.trigger('compositionstart')
+      await input.setValue('配')
+      await input.trigger('keydown', { key: 'Enter', keyCode: 13, isComposing: true })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(api.searchConfigFiles).not.toHaveBeenCalled()
+      await input.trigger('compositionend')
+      await input.setValue(' FeatureFlag ')
+      await vi.advanceTimersByTimeAsync(350)
+      expect(api.searchConfigFiles).not.toHaveBeenCalled()
+      await input.trigger('keydown', { key: 'Enter', keyCode: 13 })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.searchConfigFiles).toHaveBeenCalledTimes(1)
+      expect(api.searchConfigFiles).toHaveBeenCalledWith(expect.objectContaining({
+        content_keyword: 'FeatureFlag', keyword: 'test', status: 'drifted', page: 1,
+      }))
+      expect(wrapper.get('.ant-table-tbody').text()).toContain('test-2.yaml')
+      expect(wrapper.get('.ant-table-tbody').text()).not.toContain('test-1.yaml')
+
+      wrapper.findComponent({ name: 'ATable' }).vm.$emit('change', { current: 2, pageSize: 20 }, {}, {})
+      expect(api.searchConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({ content_keyword: 'FeatureFlag', page: 2 }))
+      const cached = sessionStorage.getItem('opspilot:app-config-list:7')!
+      expect(cached).not.toContain('FeatureFlag')
+      expect(JSON.parse(cached).page).not.toBe(2)
+
+      await input.setValue('新草稿')
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      expect(wrapper.find('input[aria-label="搜索配置项"]').exists()).toBe(false)
+      expect(wrapper.get('.ant-table-tbody').text()).toContain('test-2.yaml')
+      expect(api.listConfigFiles).toHaveBeenCalledTimes(1)
+      expect(api.searchConfigFiles).toHaveBeenCalledTimes(2)
+
+      await toggle.trigger('click')
+      const reopened = wrapper.get('input[aria-label="搜索配置项"]')
+      expect(reopened.element).toHaveProperty('value', '新草稿')
+      expect(collapsedIcon).toBe(true)
+      expect(expandedIcon).toBe(true)
+      await reopened.setValue(' ')
+      expect(api.listConfigFiles).toHaveBeenCalledTimes(1)
+      await reopened.trigger('keydown', { key: 'Enter', keyCode: 13 })
+      expect(api.listConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: 'test', status: 'drifted', page: 1 }))
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('高级搜索点击清空立即恢复普通列表，忽略迟到的正文搜索结果', async () => {
+    let finish!: (value: { items: ReturnType<typeof file>[]; total: number }) => void
+    api.searchConfigFiles.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(ApplicationConfigList, {
+      global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } },
+    })
+    await flushPromises()
+    await wrapper.get('button[aria-controls="config-advanced-search"]').trigger('click')
+    const input = wrapper.get('input[aria-label="搜索配置项"]')
+    await input.setValue('旧条件')
+    await input.trigger('keydown', { key: 'Enter', keyCode: 13 })
+    expect(api.searchConfigFiles).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('#config-advanced-search .ant-input-clear-icon').trigger('click')
+    await flushPromises()
+    expect(input.element).toHaveProperty('value', '')
+    expect(api.listConfigFiles).toHaveBeenCalledTimes(2)
+    finish({ items: [file(3)], total: 1 })
+    await flushPromises()
+    expect(wrapper.get('.ant-table-tbody').text()).toContain('test-1.yaml')
+    expect(wrapper.get('.ant-table-tbody').text()).not.toContain('test-3.yaml')
+    wrapper.unmount()
+  })
+
+  it('高级搜索失败时清空结果，回车可重试同一关键词', async () => {
+    api.searchConfigFiles.mockRejectedValueOnce(new Error('搜索失败'))
+    const wrapper = mount(ApplicationConfigList, {
+      global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } },
+    })
+    await flushPromises()
+    await wrapper.get('button[aria-controls="config-advanced-search"]').trigger('click')
+    const input = wrapper.get('input[aria-label="搜索配置项"]')
+    await input.setValue('FeatureFlag')
+    await input.trigger('keydown', { key: 'Enter', keyCode: 13 })
+    await flushPromises()
+    expect(wrapper.get('.ant-table-tbody').text()).not.toContain('test-1.yaml')
+    await input.trigger('keydown', { key: 'Enter', keyCode: 13 })
+    await flushPromises()
+    expect(api.searchConfigFiles).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.ant-table-tbody').text()).toContain('test-2.yaml')
+    wrapper.unmount()
+  })
+
   it('配置文件名进入编辑地址且列表不显示查看操作', async () => {
     const wrapper = mount(ApplicationConfigList, { attachTo: document.body,
       global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } },
