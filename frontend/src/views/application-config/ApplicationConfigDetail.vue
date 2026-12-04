@@ -17,6 +17,7 @@ const canEdit = computed(() => user.hasPerm('config:write'))
 const canDelete = computed(() => user.hasPerm('config:delete'))
 const canReadCmdb = computed(() => user.hasPerm('cmdb:read'))
 const canReadSecret = computed(() => user.hasPerm('secret:read'))
+const initialLoading = ref(true)
 const file = ref<api.ConfigFileBrief | null>(null)
 const versions = ref<api.ConfigVersion[]>([])
 const publishTasks = ref<api.ConfigTask[]>([])
@@ -42,6 +43,7 @@ const metadataOpen = ref(false)
 const metadata = ref({ name: '', description: '', approval_role_id: 0, application_ids: [] as number[] })
 let timer: number | null = null
 let refreshTimer: number | null = null
+let fileGeneration = 0
 
 function stopPolling() {
   if (timer !== null) window.clearTimeout(timer)
@@ -67,25 +69,42 @@ function versionStatus(version: api.ConfigVersion) {
   return statusText(version.status)
 }
 async function load() {
+  const id = fileId.value
+  const generation = fileGeneration
+  const isCurrent = () => generation === fileGeneration && id === fileId.value
   if (refreshTimer !== null) window.clearTimeout(refreshTimer)
   const [detail, history, apps, tasks] = await Promise.all([
-    api.getConfigFile(fileId.value), api.listVersions(fileId.value),
-    api.listCmdbApplications(), api.listConfigFileTasks(fileId.value),
+    api.getConfigFile(id), api.listVersions(id), api.listCmdbApplications(), api.listConfigFileTasks(id),
   ])
+  if (!isCurrent()) return
   file.value = detail
   versions.value = history.items
   applications.value = apps.items
   publishTasks.value = tasks.items
-  if (detail.current_version_id && selectedVersion.value !== detail.current_version_id) await showVersion(detail.current_version_id)
+  if (detail.current_version_id && selectedVersion.value !== detail.current_version_id) {
+    const { content } = await api.getVersionContent(id, detail.current_version_id)
+    if (!isCurrent()) return
+    versionContent.value = content
+    selectedVersion.value = detail.current_version_id
+    activeTab.value = 'content'
+  }
   if (canEdit.value && detail.status === 'active' && !draftLoaded.value) await loadDraft(true)
-  if (tasks.items.some((item) => item.kind === 'publish' && ['queued', 'running'].includes(item.status))) {
+  if (isCurrent() && tasks.items.some((item) => item.kind === 'publish' && ['queued', 'running'].includes(item.status))) {
     refreshTimer = window.setTimeout(() => void load(), 2000)
   }
 }
-async function showVersion(id: number) {
-  versionContent.value = (await api.getVersionContent(fileId.value, id)).content
-  selectedVersion.value = id
-  activeTab.value = 'content'
+
+/** 只在进入或切换文件时显示整页加载罩，等待首屏正文和草稿。 */
+async function loadOnEntry() {
+  const generation = ++fileGeneration
+  initialLoading.value = true
+  try {
+    await load()
+  } catch {
+    // 请求失败由统一拦截器提示。
+  } finally {
+    if (generation === fileGeneration) initialLoading.value = false
+  }
 }
 async function viewVersion(version: api.ConfigVersion) {
   // 独立预览不切换页签，也不覆盖当前正文。
@@ -99,8 +118,9 @@ async function viewVersion(version: api.ConfigVersion) {
 async function loadDraft(existingOnly = false) {
   if (!canEdit.value || !file.value || file.value.status !== 'active') return
   const id = fileId.value
+  const generation = fileGeneration
   const draft = await api.getDraft(id)
-  if (id !== fileId.value || !canEdit.value || file.value?.status !== 'active') return
+  if (generation !== fileGeneration || id !== fileId.value || !canEdit.value || file.value?.status !== 'active') return
   // 自动恢复仅载入持久化草稿，刷新时保留正在编辑的内容。
   if (existingOnly && draft.id === null) return
   // TEXT 在缺少 secret:read 时只能完整替换，不将旧正文载入输入框。
@@ -179,9 +199,11 @@ async function remove() {
   message.success('本地管理记录已删除；外部配置未改变')
   void router.push('/application-configs')
 }
-onMounted(load)
-onBeforeUnmount(stopPolling)
+onMounted(loadOnEntry)
+onBeforeUnmount(() => { fileGeneration++; stopPolling() })
 watch(fileId, () => {
+  stopPolling()
+  file.value = null
   draftLoaded.value = false
   draftDirty.value = false
   draftSaved.value = false
@@ -190,7 +212,7 @@ watch(fileId, () => {
   previewOpen.value = false
   previewVersion.value = null
   previewComparison.value = null
-  void load()
+  void loadOnEntry()
 })
 watch(canEdit, (editing) => {
   if (editing) void load()
@@ -199,6 +221,7 @@ watch(canEdit, (editing) => {
 </script>
 
 <template>
+  <a-spin :spinning="initialLoading">
   <div v-if="file">
     <div class="op-hero op-hero--teal">
       <div class="op-hero-icon"><FileTextOutlined /></div>
@@ -291,9 +314,12 @@ watch(canEdit, (editing) => {
     </a-modal>
     <DriftCompareDrawer v-model:open="driftOpen" :file-id="fileId" :can-write="canEdit" @resolved="load" />
   </div>
+  <div v-else-if="initialLoading" class="detail-loading-placeholder" />
+  </a-spin>
 </template>
 
 <style scoped>
+.detail-loading-placeholder { min-height: 240px; }
 .config-title { min-width: 0; overflow-wrap: anywhere; }
 .detail-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
 .detail-summary { margin: 16px 0; }

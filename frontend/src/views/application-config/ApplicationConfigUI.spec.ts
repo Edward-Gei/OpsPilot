@@ -116,6 +116,49 @@ describe('编辑页草稿恢复', () => {
     await flushPromises()
   }
 
+  it('编辑页加载罩从读取文件持续到恢复已保存草稿', async () => {
+    let resolveFile!: (value: ReturnType<typeof file>) => void
+    let resolveDraft!: (value: unknown) => void
+    api.getConfigFile.mockImplementationOnce(() => new Promise(resolve => { resolveFile = resolve }))
+    api.getDraft.mockImplementationOnce(() => new Promise(resolve => { resolveDraft = resolve }))
+    const wrapper = mountDetail()
+    await flushPromises()
+    expect(wrapper.find('.ant-spin-spinning').isVisible()).toBe(true)
+    expect(wrapper.find('.op-hero-title').exists()).toBe(false)
+
+    resolveFile(file(2))
+    await flushPromises()
+    expect(api.getDraft).toHaveBeenCalledWith(2)
+    expect(wrapper.find('.ant-spin-spinning').isVisible()).toBe(true)
+
+    resolveDraft({ id: 9, content: 'key: saved', base_version_id: 6, base_snapshot_id: 1 })
+    await flushPromises()
+    expect(wrapper.find('.ant-spin-spinning').exists()).toBe(false)
+    expect(wrapper.get('.op-hero-title').text()).toBe('test-2.yaml')
+    expect(wrapper.getComponent(ConfigContentEditor).props('modelValue')).toBe('key: saved')
+    wrapper.unmount()
+  })
+
+  it('切换配置文件重新显示加载罩，读取失败后关闭', async () => {
+    let rejectFile!: (error: Error) => void
+    const errors: unknown[] = []
+    api.getConfigFile.mockResolvedValueOnce(file(2))
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFile = reject }))
+    const wrapper = mount(ApplicationConfigDetail, { attachTo: document.body,
+      global: { stubs: { DriftCompareDrawer: true }, config: { errorHandler: error => errors.push(error) } } })
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('.ant-spin-spinning').exists()).toBe(false))
+    detailRoute.params.id = '3'
+    await vi.waitFor(() => expect(wrapper.find('.ant-spin-spinning').isVisible()).toBe(true))
+    expect(api.getConfigFile).toHaveBeenLastCalledWith(3)
+    expect(wrapper.text()).not.toContain('test-2.yaml')
+    rejectFile(new Error('read failed'))
+    await vi.waitFor(() => expect(wrapper.find('.ant-spin-spinning').exists()).toBe(false))
+    expect(wrapper.text()).not.toContain('test-2.yaml')
+    expect(errors).toHaveLength(0)
+    wrapper.unmount()
+  })
+
   it.each([
     ['保存草稿', '提交审批', 'saveDraft'],
     ['提交审批', '保存草稿', 'submitCandidate'],
