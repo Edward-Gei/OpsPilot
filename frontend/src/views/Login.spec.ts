@@ -63,6 +63,7 @@ async function openLogin(component: () => Promise<RouteComponent>) {
   wrapper = shallowMount(Login, { global: {
     plugins: [createPinia(), router], renderStubDefaultSlot: true,
     stubs: {
+      AuthLayout: false,
       AForm: { template: '<form @submit.prevent="$emit(\'finish\')"><slot /></form>' },
       AFormItem: { template: '<label><slot /></label>' },
       AInput: input, AInputPassword: input, ASpin: true,
@@ -80,6 +81,26 @@ async function submitPassword(current: NonNullable<typeof wrapper>) {
   await current.find('form').trigger('submit')
   await flushPromises()
 }
+
+it('桌面端默认播放闪电动图，暂停时显示静帧，并跟随减少动态效果偏好', async () => {
+  const preference = new EventTarget() as EventTarget & { matches: boolean }
+  preference.matches = true
+  vi.stubGlobal('matchMedia', vi.fn(() => preference))
+  const { wrapper } = await openLogin(async () => ({ template: '<div>工作台</div>' }))
+
+  expect(wrapper.get('.brand source').attributes('srcset')).toContain('login-lightning-motion')
+  await wrapper.get('button[aria-label="暂停闪电动效"]').trigger('click')
+  expect(wrapper.find('.brand source').exists()).toBe(false)
+  expect(wrapper.get('.brand img').attributes('src')).toContain('login-lightning-poster')
+  await wrapper.get('button[aria-label="播放闪电动效"]').trigger('click')
+  expect(wrapper.find('.brand source').exists()).toBe(true)
+
+  preference.matches = false
+  preference.dispatchEvent(new Event('change'))
+  await flushPromises()
+  expect(wrapper.find('.brand source').exists()).toBe(false)
+  expect(wrapper.find('.motion-toggle').exists()).toBe(false)
+})
 
 it('目标页面加载完成前保持登录处理中，导航完成后才提示成功', async () => {
   const page = deferred<RouteComponent>()
