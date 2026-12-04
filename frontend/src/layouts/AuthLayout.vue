@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 登录、找回密码和重置密码共用外壳，认证操作由各页面负责。
 import { h, onMounted, onUnmounted, ref } from 'vue'
-import { EyeInvisibleOutlined, EyeOutlined, PauseOutlined, PlayCircleOutlined } from '@ant-design/icons-vue'
+import { EyeInvisibleOutlined, EyeOutlined } from '@ant-design/icons-vue'
 import lightningMotion from '@/assets/login-lightning-motion.webp'
 import lightningPoster from '@/assets/login-lightning-poster.webp'
 
@@ -9,7 +9,6 @@ defineProps<{ announceChanges?: boolean }>()
 
 // 默认先显示静帧，仅在桌面端允许动效时切换到动图。
 const motionAvailable = ref(false)
-const motionPaused = ref(false)
 const pageVisible = ref(true)
 let motionPreference: MediaQueryList | undefined
 
@@ -56,22 +55,11 @@ function renderPasswordToggle(visible: boolean) {
       </section>
     </main>
 
-    <!-- 装饰区放在表单之后，使键盘用户先进入登录控件。 -->
     <div class="brand">
       <picture>
-        <source v-if="motionAvailable && !motionPaused && pageVisible" type="image/webp" :srcset="lightningMotion" />
+        <source v-if="motionAvailable && pageVisible" type="image/webp" :srcset="lightningMotion" />
         <img :src="lightningPoster" alt="" width="932" height="800" />
       </picture>
-      <button
-        v-if="motionAvailable"
-        type="button"
-        class="motion-toggle"
-        :aria-label="motionPaused ? '播放闪电动效' : '暂停闪电动效'"
-        @click="motionPaused = !motionPaused"
-      >
-        <PlayCircleOutlined v-if="motionPaused" aria-hidden="true" />
-        <PauseOutlined v-else aria-hidden="true" />
-      </button>
     </div>
   </div>
 </template>
@@ -103,10 +91,6 @@ function renderPasswordToggle(visible: boolean) {
   --login-field-edge: rgba(66, 106, 145, 0.28);
   --login-shadow: 0 12px 28px rgba(41, 84, 128, 0.15), 0 2px 10px rgba(41, 84, 128, 0.08);
   --login-qr-paper: #fcfdff;
-  --login-motion-ink: #c7d7f1;
-  --login-motion-bg: rgba(27, 46, 80, 0.65);
-  --login-motion-hover: #223759;
-  --login-motion-edge: rgba(199, 215, 241, 0.34);
 }
 
 :root[data-theme='dark'] {
@@ -153,31 +137,6 @@ function renderPasswordToggle(visible: boolean) {
 
 .brand img {
   object-fit: cover;
-}
-
-.motion-toggle {
-  position: absolute;
-  right: 24px;
-  bottom: 24px;
-  display: grid;
-  width: 44px;
-  height: 44px;
-  place-items: center;
-  border: 1px solid var(--login-motion-edge);
-  border-radius: 50%;
-  background: var(--login-motion-bg);
-  color: var(--login-motion-ink);
-  font-size: 16px;
-  cursor: pointer;
-}
-
-.motion-toggle:hover {
-  background: var(--login-motion-hover);
-}
-
-.motion-toggle:focus-visible {
-  outline: 2px solid var(--login-motion-ink);
-  outline-offset: 3px;
 }
 
 .form-side {
@@ -473,10 +432,6 @@ function renderPasswordToggle(visible: boolean) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .motion-toggle {
-    display: none;
-  }
-
   .form-card :deep(.login-btn),
   .form-card :deep(.ant-input),
   .form-card :deep(.ant-input-affix-wrapper) {
