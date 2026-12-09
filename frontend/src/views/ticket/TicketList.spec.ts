@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import Antd from 'ant-design-vue'
 import TicketList from './TicketList.vue'
 
@@ -34,7 +34,7 @@ beforeEach(() => {
   state.routeQuery = {}
   state.listTickets.mockResolvedValue({ items: [], total: 120 })
 })
-afterEach(() => { wrapper?.unmount(); wrapper = undefined })
+afterEach(() => { wrapper?.unmount(); wrapper = undefined; vi.useRealTimers() })
 
 async function openList() {
   wrapper = shallowMount(TicketList, { global: { plugins: [Antd], stubs: {
@@ -126,6 +126,66 @@ it('损坏的缓存回退默认条件，原用户缓存不影响新账号', asyn
   sessionStorage.setItem(cacheKey(), '{broken')
   await openList()
   expect(state.listTickets).toHaveBeenCalledWith(expect.objectContaining({ page: 1, page_size: 20, keyword: undefined }))
+})
+
+it.each([
+  [9, 3, '2026-11-09 11:30:00', '2026-12-09 11:30:00'],
+  [10, 1, '2026-11-10 11:30:00', '2026-12-10 11:30:00'],
+])('返回页面按当前时间更新旧默认范围，12 月 %s 日保留正确页码', async (day, page, start, end) => {
+  vi.setSystemTime(new Date(2026, 11, day, 11, 30))
+  sessionStorage.setItem(cacheKey(), JSON.stringify({
+    page: 3, page_size: 50, keyword: '部署单', combined_status: 'execution:failed',
+    has_execution: true, execution_active: false,
+    range: ['2026-11-09 09:00:00', '2026-12-09 09:00:00'], using_default_range: true,
+  }))
+  await openList()
+  expect(state.listTickets.mock.calls.filter(([params]) => params.page_size !== 1)).toEqual([[expect.objectContaining({
+    page, page_size: 50, keyword: '部署单', execution_status: 'failed', has_execution: true, start, end,
+  })]])
+})
+
+it('快捷项记住天数，手动输入完全相同的时间仍是固定搜索', async () => {
+  vi.setSystemTime(new Date(2026, 11, 9, 11, 30))
+  wrapper = mount(TicketList, { attachTo: document.body,
+    global: { plugins: [Antd], stubs: { ATable: true, TicketWizard: true, TicketDetailDrawer: true } } })
+  await flushPromises()
+  await wrapper.get('.range input').trigger('mousedown')
+  const presetRow = '.ant-picker-presets li'
+  await vi.waitFor(() => expect(document.querySelectorAll(presetRow)).toHaveLength(3))
+  const sidebarRows = Array.from(document.querySelectorAll<HTMLElement>(presetRow))
+  expect(sidebarRows.map(row => row.textContent)).toEqual(['最近 7 天', '最近 30 天', '最近 90 天'])
+  // 选中整行的空白处也应与点击文字一致，且不使用打开面板时的旧时间。
+  vi.setSystemTime(new Date(2026, 11, 9, 11, 31))
+  sidebarRows[0]!.click()
+  await flushPromises()
+  const selected = ['2026-12-02 11:31:00', '2026-12-09 11:31:00']
+  expect(latestListQuery()).toEqual(expect.objectContaining({ page: 1, start: selected[0], end: selected[1] }))
+  expect(JSON.parse(sessionStorage.getItem(cacheKey())!).relative_range_days).toBe(7)
+  wrapper.unmount()
+  wrapper = undefined
+
+  vi.setSystemTime(new Date(2026, 11, 10, 12, 45))
+  const list = await openList()
+  expect(latestListQuery()).toEqual(expect.objectContaining({ start: '2026-12-03 12:45:00', end: '2026-12-10 12:45:00' }))
+  const range = list.getComponent({ name: 'ARangePicker' })
+  range.vm.$emit('calendarChange', ['2026-12-03 12:45:00', '2026-12-10 12:45:00'])
+  const pageChange = list.getComponent({ name: 'ATable' }).props('pagination').onChange as (page: number, size: number) => void
+  pageChange(4, 20)
+  list.unmount()
+  wrapper = undefined
+  vi.setSystemTime(new Date(2026, 11, 11, 12, 45))
+  await openList()
+  expect(latestListQuery()).toEqual(expect.objectContaining({ page: 4, start: '2026-12-03 12:45:00', end: '2026-12-10 12:45:00' }))
+})
+
+it('旧版本已清空时间的缓存跨日后保留无日期条件和页码', async () => {
+  vi.setSystemTime(new Date(2026, 11, 10, 11, 30))
+  sessionStorage.setItem(cacheKey(), JSON.stringify({
+    page: 3, page_size: 20, keyword: '', has_execution: false, execution_active: false,
+    range: null, using_default_range: false,
+  }))
+  await openList()
+  expect(latestListQuery()).toEqual(expect.objectContaining({ page: 3, start: undefined, end: undefined }))
 })
 
 it('恢复的自定义时间范围在新工单提交后保持不变', async () => {

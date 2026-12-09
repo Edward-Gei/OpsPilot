@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 工单中心（V2）：选模板提交 → 审批 → 执行，全程快照留痕
 // 无草稿态：提交即生效；行操作仅 详情 + 撤回（审批中且本人创建且模板允许）
-import { onMounted, reactive, ref } from 'vue'
+import { cloneVNode, h, isVNode, onMounted, reactive, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import dayjs, { type Dayjs } from 'dayjs'
@@ -35,10 +35,29 @@ function isMine(row: ticketApi.TicketBrief): boolean {
 const loading = ref(false)
 const items = ref<ticketApi.TicketBrief[]>([])
 const total = ref(0)
-const defaultRange = () => [
-  dayjs().subtract(30, 'day').format('YYYY-MM-DD HH:mm:ss'),
-  dayjs().format('YYYY-MM-DD HH:mm:ss'),
-]
+const presetDays = [7, 30, 90] as const
+type RelativeDays = typeof presetDays[number]
+const defaultDays = 30
+const relativeDays = ref<RelativeDays | null>(defaultDays)
+const rangeOpen = ref(false)
+const dateTimeFormat = 'YYYY-MM-DD HH:mm:ss'
+function relativeRange(days: RelativeDays, endAdvance = 0) {
+  const now = dayjs()
+  return [now.subtract(days, 'day').format(dateTimeFormat), now.add(endAdvance, 'second').format(dateTimeFormat)]
+}
+
+function buildRangePresets() {
+  const now = dayjs()
+  return presetDays.map(days => ({
+    label: h('span', { 'data-range-days': days }, `最近 ${days} 天`),
+    value: [now.subtract(days, 'day'), now] as [Dayjs, Dayjs],
+  }))
+}
+
+const rangePresets = shallowRef(buildRangePresets())
+function onRangeOpenChange(open: boolean) {
+  if (open) rangePresets.value = buildRangePresets()
+}
 const query = reactive({
   page: 1,
   page_size: 20,
@@ -47,7 +66,7 @@ const query = reactive({
   has_execution: false,
   execution_active: false,
   // 创建时间范围：[开始, 结束]，精确到秒（YYYY-MM-DD HH:mm:ss）
-  range: defaultRange() as string[] | null,
+  range: relativeRange(defaultDays) as string[] | null,
 })
 const appliedKeyword = ref('')
 
@@ -67,8 +86,6 @@ const combinedStatusOptions = [
     })),
   },
 ]
-const usingDefaultRange = ref(true)
-
 /** 只恢复本人在当前标签页已应用的查询，损坏数据不影响列表入口。 */
 function restoreQuery() {
   const userId = userStore.userInfo?.id
@@ -90,7 +107,15 @@ function restoreQuery() {
       range: saved.range,
     })
     appliedKeyword.value = saved.keyword
-    usingDefaultRange.value = saved.using_default_range
+    // 旧缓存只能识别默认范围。手选日期可能刚好与某个快捷项相同。
+    relativeDays.value = presetDays.find(days => days === saved.relative_range_days)
+      ?? (saved.using_default_range ? defaultDays : null)
+    if (relativeDays.value !== null) {
+      const range = relativeRange(relativeDays.value)
+      // 起点日期随本地日历日推进，不受提交后结束时间多一秒跨日的影响。
+      if (saved.range?.[0]?.slice(0, 10) !== range[0]?.slice(0, 10)) query.page = 1
+      query.range = range
+    }
   } catch { /* 当前浏览器禁止存储或缓存损坏时使用默认筛选。 */ }
 }
 
@@ -102,17 +127,11 @@ function saveQuery() {
       page: query.page, page_size: query.page_size, keyword: appliedKeyword.value,
       combined_status: query.combined_status, has_execution: query.has_execution,
       execution_active: query.execution_active, range: query.range,
-      using_default_range: usingDefaultRange.value,
+      using_default_range: relativeDays.value === defaultDays,
+      relative_range_days: relativeDays.value,
     }))
   } catch { /* 缓存不可用时仍允许正常查询。 */ }
 }
-
-// 时间筛选快捷项：最近 N 天 → 当前时刻，精确到秒
-const rangePresets: { label: string; value: [Dayjs, Dayjs] }[] = [
-  { label: '最近 7 天', value: [dayjs().subtract(7, 'day'), dayjs()] },
-  { label: '最近 30 天', value: [dayjs().subtract(30, 'day'), dayjs()] },
-  { label: '最近 90 天', value: [dayjs().subtract(90, 'day'), dayjs()] },
-]
 
 // 操作列固定右侧，其余列可拖拽调宽
 const columns = ref(makeResizable([
@@ -182,14 +201,42 @@ function onFilterChange() {
 }
 
 function onRangeChange() {
-  usingDefaultRange.value = false
+  relativeDays.value = null
   onFilterChange()
 }
 
-/** 提交成功后仅推进默认时间范围，避免覆盖用户主动筛选。 */
+/** 手选相同日期时，日期组件只发 calendarChange。 */
+function onCalendarRangeChange(range: string[] | null) {
+  if (relativeDays.value !== null && range?.[0] === query.range?.[0] && range?.[1] === query.range?.[1]) {
+    onRangeChange()
+  }
+}
+
+function applyRangePreset(days: RelativeDays) {
+  relativeDays.value = days
+  query.range = relativeRange(days)
+  rangeOpen.value = false
+  onFilterChange()
+}
+
+/** 在 Ant 的通用日期事件触发前识别快捷项，保留原生侧栏布局。 */
+function renderRangePanel(panel: Parameters<typeof isVNode>[0]) {
+  return isVNode(panel) ? cloneVNode(panel, { onClickCapture: onRangePanelClick }) : panel
+}
+
+function onRangePanelClick(event: MouseEvent) {
+  if (!(event.target instanceof Element)) return
+  const label = event.target.closest('li')?.querySelector<HTMLElement>('[data-range-days]')
+  const days = presetDays.find(days => days === Number(label?.dataset.rangeDays))
+  if (days === undefined) return
+  event.stopPropagation()
+  applyRangePreset(days)
+}
+
+/** 提交成功时推进相对范围，保留固定日期和已清空状态。 */
 function onTicketCreated() {
-  if (usingDefaultRange.value) {
-    query.range = [dayjs().subtract(30, 'day').format('YYYY-MM-DD HH:mm:ss'), dayjs().add(1, 'second').format('YYYY-MM-DD HH:mm:ss')]
+  if (relativeDays.value !== null) {
+    query.range = relativeRange(relativeDays.value, 1)
   }
   query.page = 1
   refreshAll()
@@ -237,9 +284,9 @@ onMounted(() => {
     .some((key) => typeof route.query[key] === 'string')
   if (newFilter) {
     Object.assign(query, { page: 1, page_size: 20, keyword: '', combined_status: undefined,
-      has_execution: false, execution_active: false, range: defaultRange() })
+      has_execution: false, execution_active: false, range: relativeRange(defaultDays) })
     appliedKeyword.value = ''
-    usingDefaultRange.value = true
+    relativeDays.value = defaultDays
     usedRouteQuery = true
   }
   // 全局搜索跳转：?keyword= 带入搜索框自动过滤，随后清掉 query 避免刷新残留（SEARCH-04）
@@ -311,12 +358,16 @@ onMounted(() => {
       />
       <a-range-picker
         v-model:value="query.range"
+        v-model:open="rangeOpen"
         show-time
-        value-format="YYYY-MM-DD HH:mm:ss"
+        :value-format="dateTimeFormat"
         class="range"
         :placeholder="['创建开始时间', '创建结束时间']"
         :presets="rangePresets"
+        :panel-render="renderRangePanel"
+        @open-change="onRangeOpenChange"
         @change="onRangeChange"
+        @calendar-change="onCalendarRangeChange"
       />
       <a-button v-if="canWrite" type="primary" class="create-btn" @click="wizardOpen = true">
         <PlusOutlined />提交工单
