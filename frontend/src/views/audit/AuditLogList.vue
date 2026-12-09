@@ -9,6 +9,7 @@ import {
   EyeOutlined,
   SafetyCertificateOutlined,
   SearchOutlined,
+  UpOutlined,
 } from '@ant-design/icons-vue'
 import * as auditApi from '@/api/audit'
 import { getVersionComparison, type ConfigVersionComparison } from '@/api/applicationConfig'
@@ -319,7 +320,11 @@ onBeforeUnmount(() => {
         @change="changeRange"
       />
       <a-button class="audit-more-toggle" :aria-expanded="moreOpen" aria-controls="audit-advanced"
-        @click="moreOpen=!moreOpen">更多筛选</a-button>
+        @click="moreOpen = !moreOpen">
+        更多筛选
+        <UpOutlined v-if="moreOpen" class="audit-more-arrow" aria-hidden="true" />
+        <DownOutlined v-else class="audit-more-arrow" aria-hidden="true" />
+      </a-button>
       <a-dropdown v-if="canExport" class="export-btn">
         <a-button :loading="exporting"><template #icon><ExportOutlined /></template>导出<DownOutlined v-if="!exporting" /></a-button>
         <template #overlay>
@@ -461,21 +466,18 @@ onBeforeUnmount(() => {
 .keyword {
   width: 220px;
 }
-.audit-advanced {
-  padding: 14px;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+.audit-more-arrow {
+  font-size: 12px;
 }
 .audit-advanced .ipt {
-  width: 200px;
+  width: min(300px, 100%);
 }
 .export-btn {
   margin-left: auto;
 }
 @media (max-width: 760px) {
   .keyword { width: 100%; }
-  .sel, .audit-advanced .ipt { width: calc((100% - 10px) / 2); }
+  .sel { width: calc((100% - 10px) / 2); }
   .range :deep(.ant-picker-input > input) { font-size: 12px; }
   .range :deep(.ant-picker-range-separator) { padding-inline: 4px; }
   :global(.security-audit-range-popup.ant-picker-dropdown .ant-picker-panel-container) { max-width: calc(100vw - 24px); max-height: calc(50dvh - 24px); overflow: auto; }
