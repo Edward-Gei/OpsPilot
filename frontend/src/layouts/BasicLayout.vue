@@ -813,23 +813,21 @@ async function onLogout() {
 
 <style scoped>
 .layout {
+  --sider-width: 232px;
+  --sider-bg: #182232;
   display: flex;
   min-height: 100vh;
 }
 
 /* ===== 侧边栏 ===== */
 .sider {
-  width: 232px;
+  width: var(--sider-width);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   padding: 16px 12px;
-  background: #182232;
+  background: var(--sider-bg);
   border-right: 1px solid rgba(255, 255, 255, 0.08);
-  position: sticky;
-  top: 0;
-  height: 100vh;
-  overflow-y: auto;
 }
 .opspilot-chrome {
   font-family: 'OpsPilot Varela Round', 'OpsPilot Noto Sans SC', sans-serif;
@@ -1363,6 +1361,16 @@ async function onLogout() {
   display: none;
 }
 
+@media (width > 1024px) {
+  .layout {
+    background: linear-gradient(to right, var(--sider-bg) var(--sider-width), transparent var(--sider-width));
+  }
+  .sider {
+    align-self: flex-start;
+    min-height: 100vh;
+  }
+}
+
 /* 窄屏将导航移出布局流，搜索独占下一行，避免固定宽度挤压业务页面。 */
 @media (max-width: 1024px) {
   .sider {
@@ -1373,6 +1381,8 @@ async function onLogout() {
     z-index: 100;
     visibility: hidden;
     transform: translateX(-100%);
+    overflow-y: auto;
+    scrollbar-width: none;
     overscroll-behavior: contain;
   }
   .sider--open {
