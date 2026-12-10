@@ -1,16 +1,22 @@
 <script setup lang="ts">
 // 登录、找回密码和重置密码共用外壳，认证操作由各页面负责。
-import { h, onMounted, onUnmounted, ref } from 'vue'
+import { computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { EyeInvisibleOutlined, EyeOutlined } from '@ant-design/icons-vue'
-import lightningMotion from '@/assets/login-lightning-motion.webp'
+import lightningMotion from '@/assets/login-lightning-motion.mp4'
 import lightningPoster from '@/assets/login-lightning-poster.webp'
 
 defineProps<{ announceChanges?: boolean }>()
 
-// 默认先显示静帧，仅在桌面端允许动效时切换到动图。
+// 保留静帧，直到桌面端的视频开始播放。隐藏页面或减少动效时释放视频。
 const motionAvailable = ref(false)
 const pageVisible = ref(true)
+const showMotion = computed(() => motionAvailable.value && pageVisible.value)
+const videoPlaying = ref(false)
 let motionPreference: MediaQueryList | undefined
+
+watch(showMotion, (enabled) => {
+  if (!enabled) videoPlaying.value = false
+})
 
 function syncMotionPreference() {
   motionAvailable.value = motionPreference?.matches ?? false
@@ -55,11 +61,22 @@ function renderPasswordToggle(visible: boolean) {
       </section>
     </main>
 
-    <div class="brand">
-      <picture>
-        <source v-if="motionAvailable && pageVisible" type="image/webp" :srcset="lightningMotion" />
-        <img :src="lightningPoster" alt="" width="932" height="800" />
-      </picture>
+    <div class="brand" aria-hidden="true">
+      <img :src="lightningPoster" alt="" width="2560" height="2198" />
+      <video
+        v-if="showMotion"
+        :class="{ 'is-playing': videoPlaying }"
+        :src="lightningMotion"
+        width="2560"
+        height="2198"
+        autoplay
+        muted
+        loop
+        playsinline
+        @playing="videoPlaying = true"
+        @pause="videoPlaying = false"
+        @error="videoPlaying = false"
+      />
     </div>
   </div>
 </template>
@@ -126,17 +143,22 @@ function renderPasswordToggle(visible: boolean) {
   background: var(--login-night);
 }
 
-.brand picture,
-.brand img {
+.brand img,
+.brand video {
   position: absolute;
   inset: 0;
   display: block;
   width: 100%;
   height: 100%;
+  object-fit: cover;
 }
 
-.brand img {
-  object-fit: cover;
+.brand video {
+  opacity: 0;
+}
+
+.brand video.is-playing {
+  opacity: 1;
 }
 
 .form-side {

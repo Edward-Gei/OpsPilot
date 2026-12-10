@@ -134,6 +134,49 @@ async function mountNavigation(path = '/database/history') {
   return { wrapper, router, toggle: wrapper.get('button[aria-label="导航菜单"]') }
 }
 
+it('桌面侧栏随内容和视口高度调整固定位置，并在卸载后清理监听', async () => {
+  let height = 600
+  let resizeNavigation!: ResizeObserverCallback
+  const observe = vi.fn()
+  const disconnect = vi.fn()
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { resizeNavigation = callback }
+    observe = observe
+    disconnect = disconnect
+  })
+  const originalRect = HTMLElement.prototype.getBoundingClientRect
+  const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return this.id === 'main-navigation' ? new DOMRect(0, 0, 232, height) : originalRect.call(this)
+  })
+  const removeListener = vi.spyOn(window, 'removeEventListener')
+  vi.stubGlobal('innerHeight', 700)
+  try {
+    const { wrapper: layout } = await mountNavigation()
+    const sidebar = layout.get<HTMLElement>('#main-navigation').element
+    const readTop = () => sidebar.style.getPropertyValue('--sider-top')
+    expect(readTop()).toBe('0px')
+    expect(observe).toHaveBeenCalledWith(sidebar, { box: 'border-box' })
+
+    height = 900
+    resizeNavigation([], {} as ResizeObserver)
+    await flushPromises()
+    expect(readTop()).toBe('-200px')
+
+    vi.stubGlobal('innerHeight', 950)
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    expect(readTop()).toBe('0px')
+
+    layout.unmount()
+    wrapper = undefined
+    expect(disconnect).toHaveBeenCalledTimes(1)
+    expect(removeListener).toHaveBeenCalledWith('resize', expect.any(Function))
+  } finally {
+    measure.mockRestore()
+    removeListener.mockRestore()
+  }
+})
+
 it('移动导航使用整行按钮，展开状态可读，键盘焦点限制在菜单并在关闭后恢复', async () => {
   permissions.add('database:query')
   document.body.style.overflow = 'auto'

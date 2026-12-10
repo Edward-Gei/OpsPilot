@@ -178,8 +178,17 @@ const mobileMenuOpen = ref(false)
 const mobileMenuButton = ref<HTMLButtonElement | null>(null)
 const mobileMenuClose = ref<HTMLButtonElement | null>(null)
 const navigation = ref<HTMLElement | null>(null)
+const navigationTop = ref(0)
 let bodyOverflowBeforeMenu: string | null = null
 let mobileNavigationMedia: MediaQueryList | undefined
+let navigationResizeObserver: ResizeObserver | undefined
+
+/** 菜单超出视口时随页面滚动，直到侧栏底部进入视口。 */
+function updateNavigationTop() {
+  const height = navigation.value?.getBoundingClientRect().height ?? 0
+  const viewportHeight = document.documentElement.clientHeight || window.innerHeight
+  navigationTop.value = Math.min(0, viewportHeight - height)
+}
 
 /** 覆盖菜单关闭后恢复入口焦点；桌面断点不聚焦已隐藏的按钮。 */
 async function closeMobileMenu(restoreFocus = true) {
@@ -232,10 +241,18 @@ watch(mobileMenuOpen, async (open) => {
 onMounted(() => {
   mobileNavigationMedia = window.matchMedia('(max-width: 1024px)')
   mobileNavigationMedia.addEventListener('change', onMobileBreakpointChange)
+  updateNavigationTop()
+  window.addEventListener('resize', updateNavigationTop)
+  if (navigation.value && typeof ResizeObserver !== 'undefined') {
+    navigationResizeObserver = new ResizeObserver(updateNavigationTop)
+    navigationResizeObserver.observe(navigation.value, { box: 'border-box' })
+  }
 })
 onUnmounted(() => {
   restoreMenuScroll()
   mobileNavigationMedia?.removeEventListener('change', onMobileBreakpointChange)
+  window.removeEventListener('resize', updateNavigationTop)
+  navigationResizeObserver?.disconnect()
 })
 // 顶栏标题：跟随路由 meta
 const pageTitle = computed(() => (route.meta.title as string) || '工作台')
@@ -527,7 +544,8 @@ async function onLogout() {
   <div class="layout" @keydown="onMobileNavigationKeydown">
     <button v-if="mobileMenuOpen" type="button" tabindex="-1" class="mobile-nav-backdrop" aria-label="关闭导航遮罩" @click="closeMobileMenu()" />
     <!-- 侧边栏 -->
-    <aside id="main-navigation" ref="navigation" class="sider opspilot-chrome" :class="{'sider--open':mobileMenuOpen}" aria-label="主导航">
+    <aside id="main-navigation" ref="navigation" class="sider opspilot-chrome" :class="{'sider--open':mobileMenuOpen}"
+      :style="{ '--sider-top': `${navigationTop}px` }" aria-label="主导航">
       <div class="logo">
         <img class="logo-icon" src="/logo.svg" alt="OpsPilot" />
         <div>
@@ -1366,6 +1384,8 @@ async function onLogout() {
     background: linear-gradient(to right, var(--sider-bg) var(--sider-width), transparent var(--sider-width));
   }
   .sider {
+    position: sticky;
+    top: var(--sider-top);
     align-self: flex-start;
     min-height: 100vh;
   }

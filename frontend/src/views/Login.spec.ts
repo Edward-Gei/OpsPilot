@@ -82,19 +82,31 @@ async function submitPassword(current: NonNullable<typeof wrapper>) {
   await flushPromises()
 }
 
-it('桌面端默认播放闪电动图，不显示播放按钮，并跟随减少动态效果偏好', async () => {
+it('桌面端自动静音循环播放闪电视频，播放失败或减少动态效果时显示静帧', async () => {
   const preference = new EventTarget() as EventTarget & { matches: boolean }
   preference.matches = true
   vi.stubGlobal('matchMedia', vi.fn(() => preference))
   const { wrapper } = await openLogin(async () => ({ template: '<div>工作台</div>' }))
 
-  expect(wrapper.get('.brand source').attributes('srcset')).toContain('login-lightning-motion')
-  expect(wrapper.find('.brand button').exists()).toBe(false)
+  const video = wrapper.get<HTMLVideoElement>('.brand video')
+  expect(video.attributes('src')).toContain('login-lightning-motion.mp4')
+  expect(video.element.autoplay).toBe(true)
+  expect(video.element.muted).toBe(true)
+  expect(video.element.loop).toBe(true)
+  expect(video.element.playsInline).toBe(true)
+  expect(video.element.controls).toBe(false)
+
+  expect(video.classes()).not.toContain('is-playing')
+  await video.trigger('playing')
+  expect(video.classes()).toContain('is-playing')
+  await video.trigger('error')
+  expect(video.classes()).not.toContain('is-playing')
+  expect(wrapper.get('.brand img').attributes('src')).toContain('login-lightning-poster')
 
   preference.matches = false
   preference.dispatchEvent(new Event('change'))
   await flushPromises()
-  expect(wrapper.find('.brand source').exists()).toBe(false)
+  expect(wrapper.find('.brand video').exists()).toBe(false)
   expect(wrapper.get('.brand img').attributes('src')).toContain('login-lightning-poster')
 })
 
