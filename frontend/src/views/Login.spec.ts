@@ -103,6 +103,16 @@ it('桌面端自动静音循环播放闪电视频，播放失败或减少动态�
   expect(video.classes()).not.toContain('is-playing')
   expect(wrapper.get('.brand img').attributes('src')).toContain('login-lightning-poster')
 
+  const visibility = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await flushPromises()
+  expect(wrapper.find('.brand video').exists()).toBe(false)
+
+  visibility.mockReturnValue(false)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await flushPromises()
+  expect(wrapper.get('.brand video').classes()).not.toContain('is-playing')
+
   preference.matches = false
   preference.dispatchEvent(new Event('change'))
   await flushPromises()
