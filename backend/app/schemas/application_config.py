@@ -1,12 +1,25 @@
 """应用配置模块的请求模型。"""
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import AnyHttpUrl, BaseModel, Field
+from pydantic import AnyHttpUrl, BaseModel, Field, StringConstraints
 
 from app.core.constants import ConfigProvider
 
 
 ContentFormat = Literal["properties", "yaml", "json", "text", "consul_kv"]
+ConfigListStatus = Literal["clean", "drifted", "remote_missing", "sync_failed", "unpublished", "archived"]
+
+
+class ConfigContentSearchRequest(BaseModel):
+    content_keyword: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=100)
+    keyword: str | None = None
+    file_id: int | None = Field(default=None, ge=1)
+    platform_instance_id: int | None = Field(default=None, ge=1)
+    status: ConfigListStatus | None = None
+    sort_by: Literal["last_synced_at"] | None = None
+    sort_order: Literal["asc", "desc"] = "desc"
 
 
 class PlatformInstanceCreateRequest(BaseModel):

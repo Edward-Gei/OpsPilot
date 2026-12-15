@@ -78,7 +78,7 @@ it('九类 DNS 图例与十四个审计模块撑开图表，少项配置图保�
 
 it('关注事项链接直达各模块详情', async () => {
   const w = render(); await flushPromises()
-  for (const path of ['/application-configs/21', '/domains/31', '/executions/41']) expect(w.find(`a[href="${path}"]`).exists()).toBe(true)
+  for (const path of ['/application-configs/21/edit', '/domains/31', '/executions/41']) expect(w.find(`a[href="${path}"]`).exists()).toBe(true)
 })
 
 it('即使响应含数据也按本地权限裁剪，且无工单执行权限不请求趋势', async () => {

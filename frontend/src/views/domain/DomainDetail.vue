@@ -307,7 +307,7 @@ onMounted(refreshAll)
 
     <div class="detail-actions">
       <a-button @click="backToList"><ArrowLeftOutlined />返回 Zone 台账</a-button>
-      <a-button v-if="canWrite" :loading="syncLoading" @click="onSync"><CloudSyncOutlined />手动同步</a-button>
+      <a-button v-if="canWrite" :loading="syncLoading" @click="onSync"><template #icon><CloudSyncOutlined /></template>手动同步</a-button>
       <a-button v-if="canWrite" type="primary" @click="openCreateRecord"><PlusOutlined />新增记录集</a-button>
     </div>
 
@@ -337,6 +337,7 @@ onMounted(refreshAll)
         placeholder="搜索记录集"
         allow-clear
         @press-enter="onRecordSearch"
+        @change="(event: Event) => event.type === 'click' && onRecordSearch()"
       >
         <template #prefix><SearchOutlined /></template>
       </a-input>
@@ -379,7 +380,7 @@ onMounted(refreshAll)
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'ttl'">{{ record.ttl ?? '—' }}</template>
         <template v-else-if="column.key === 'values'">
-          <a-tooltip :title="record.values.join('\n')">
+          <a-tooltip :title="record.values.join('\n')" :overlay-inner-style="{ whiteSpace: 'pre-wrap' }">
             <span class="record-values">{{ record.values.join('\n') }}</span>
           </a-tooltip>
         </template>

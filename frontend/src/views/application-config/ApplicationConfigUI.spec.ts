@@ -16,9 +16,10 @@ import ConfigDiscoverPanel from './ConfigDiscoverPanel.vue'
 import TodoList from '@/views/ticket/TodoList.vue'
 
 const api = vi.hoisted(() => ({
+  userId: 7,
   getConfigFile: vi.fn(), getDriftView: vi.fn(), listVersions: vi.fn(),
   importDrift: vi.fn(), publishVersion: vi.fn(), getConfigTask: vi.fn(),
-  listConfigFiles: vi.fn(), listConfigImportTasks: vi.fn(), syncConfigFile: vi.fn(),
+  listConfigFiles: vi.fn(), searchConfigFiles: vi.fn(), listConfigImportTasks: vi.fn(), syncConfigFile: vi.fn(),
   listPlatformInstances: vi.fn(), listApprovalRoles: vi.fn(), listCmdbApplications: vi.fn(),
   listNacosNamespaces: vi.fn(), discoverConfigResources: vi.fn(), createConfigFile: vi.fn(),
   getDraft: vi.fn(), saveDraft: vi.fn(), discardDraft: vi.fn(), submitCandidate: vi.fn(),
@@ -26,9 +27,12 @@ const api = vi.hoisted(() => ({
   listConfigApprovalTodo: vi.fn(), getConfigApprovalContent: vi.fn(), readSecret: false,
   approveCandidate: vi.fn(), getApprovalPublishResult: vi.fn(),
 }))
+const permissionState = reactive({ configWrite: true })
 vi.mock('@/api/applicationConfig', () => api)
-vi.mock('@/stores/user', () => ({ useUserStore: () => ({ hasPerm: (perm: string) => perm === 'config:write' || (perm === 'secret:read' && api.readSecret) }) }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }), useRoute: () => detailRoute }))
+vi.mock('@/stores/user', () => ({ useUserStore: () => ({ userInfo: { id: api.userId }, hasPerm: (perm: string) =>
+  perm === 'config:read' || (perm === 'config:write' && permissionState.configWrite) || (perm === 'secret:read' && api.readSecret) }) }))
+const routerActions = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }))
+vi.mock('vue-router', () => ({ useRouter: () => routerActions, useRoute: () => detailRoute }))
 const detailRoute = reactive({ name: 'application-config-edit', params: { id: '2' },
   path: '/application-configs', query: {} as Record<string, string> })
 
@@ -60,6 +64,9 @@ window.matchMedia = vi.fn().mockImplementation((media: string) => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  sessionStorage.clear()
+  api.userId = 7
+  permissionState.configWrite = true
   detailRoute.name = 'application-config-edit'
   detailRoute.params.id = '2'
   detailRoute.query = {}
@@ -68,6 +75,7 @@ beforeEach(() => {
   api.getDriftView.mockResolvedValue(drift)
   api.listVersions.mockResolvedValue({ items: [{ id: 6, version_no: 6, status: 'published' }] })
   api.listConfigFiles.mockResolvedValue({ items: [file(1), file(2)], total: 2 })
+  api.searchConfigFiles.mockResolvedValue({ items: [file(2)], total: 1 })
   api.listConfigImportTasks.mockResolvedValue({ items: [] })
   api.listPlatformInstances.mockResolvedValue({ items: [
     { id: 1, name: 'nacos-a', provider: 'nacos', enabled: true },
@@ -107,6 +115,70 @@ describe('编辑页草稿恢复', () => {
     await wrapper.findAll('button').find(button => button.text().includes(text))!.trigger('click')
     await flushPromises()
   }
+
+  it('编辑页加载罩从读取文件持续到恢复已保存草稿', async () => {
+    let resolveFile!: (value: ReturnType<typeof file>) => void
+    let resolveDraft!: (value: unknown) => void
+    api.getConfigFile.mockImplementationOnce(() => new Promise(resolve => { resolveFile = resolve }))
+    api.getDraft.mockImplementationOnce(() => new Promise(resolve => { resolveDraft = resolve }))
+    const wrapper = mountDetail()
+    await flushPromises()
+    expect(wrapper.find('.ant-spin-spinning').isVisible()).toBe(true)
+    expect(wrapper.find('.op-hero-title').exists()).toBe(false)
+
+    resolveFile(file(2))
+    await flushPromises()
+    expect(api.getDraft).toHaveBeenCalledWith(2)
+    expect(wrapper.find('.ant-spin-spinning').isVisible()).toBe(true)
+
+    resolveDraft({ id: 9, content: 'key: saved', base_version_id: 6, base_snapshot_id: 1 })
+    await flushPromises()
+    expect(wrapper.find('.ant-spin-spinning').exists()).toBe(false)
+    expect(wrapper.get('.op-hero-title').text()).toBe('test-2.yaml')
+    expect(wrapper.getComponent(ConfigContentEditor).props('modelValue')).toBe('key: saved')
+    wrapper.unmount()
+  })
+
+  it('切换配置文件重新显示加载罩，读取失败后关闭', async () => {
+    let rejectFile!: (error: Error) => void
+    const errors: unknown[] = []
+    api.getConfigFile.mockResolvedValueOnce(file(2))
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectFile = reject }))
+    const wrapper = mount(ApplicationConfigDetail, { attachTo: document.body,
+      global: { stubs: { DriftCompareDrawer: true }, config: { errorHandler: error => errors.push(error) } } })
+    await flushPromises()
+    await vi.waitFor(() => expect(wrapper.find('.ant-spin-spinning').exists()).toBe(false))
+    detailRoute.params.id = '3'
+    await vi.waitFor(() => expect(wrapper.find('.ant-spin-spinning').isVisible()).toBe(true))
+    expect(api.getConfigFile).toHaveBeenLastCalledWith(3)
+    expect(wrapper.text()).not.toContain('test-2.yaml')
+    rejectFile(new Error('read failed'))
+    await vi.waitFor(() => expect(wrapper.find('.ant-spin-spinning').exists()).toBe(false))
+    expect(wrapper.text()).not.toContain('test-2.yaml')
+    expect(errors).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it.each([
+    ['保存草稿', '提交审批', 'saveDraft'],
+    ['提交审批', '保存草稿', 'submitCandidate'],
+  ])('点击%s时只有该按钮显示加载动画', async (action, other, method) => {
+    api.getDraft.mockResolvedValue({ id: 9, content: 'key: draft', base_version_id: 6, base_snapshot_id: 1 })
+    let finish!: (value: unknown) => void
+    api[method as 'saveDraft' | 'submitCandidate'].mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mountDetail()
+    await flushPromises()
+    const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('.draft-actions button')]
+      .find(item => item.textContent?.includes(text))!
+    button(action).click()
+    await flushPromises()
+    expect(button(action).classList.contains('ant-btn-loading')).toBe(true)
+    expect(button(other).classList.contains('ant-btn-loading')).toBe(false)
+    finish(method === 'saveDraft' ? null : { id: 7 })
+    await flushPromises()
+    expect(button(action).classList.contains('ant-btn-loading')).toBe(false)
+    wrapper.unmount()
+  })
 
   it('重试发布从请求发起到任务结束保持加载，失败后可再次点击', async () => {
     api.getConfigFile.mockResolvedValue({ ...file(2), drift_status: 'clean' })
@@ -241,8 +313,8 @@ describe('编辑页草稿恢复', () => {
     wrapper.unmount()
   })
 
-  it('只读查看页仍展示正式版本，不提供草稿编辑操作', async () => {
-    detailRoute.name = 'application-config-detail'
+  it('只有读取权限时编辑地址仍展示正式版本，不提供草稿编辑操作', async () => {
+    permissionState.configWrite = false
     api.getDraft.mockResolvedValue({ id: 9, content: 'key: draft', base_version_id: 6, base_snapshot_id: 1 })
     const wrapper = mountDetail()
     await flushPromises()
@@ -252,15 +324,15 @@ describe('编辑页草稿恢复', () => {
     wrapper.unmount()
   })
 
-  it('从只读页切换到编辑页恢复草稿，切回只读显示正式版本', async () => {
-    detailRoute.name = 'application-config-detail'
+  it('同一编辑地址获得写权限后恢复草稿，失去写权限后显示正式版本', async () => {
+    permissionState.configWrite = false
     api.getDraft.mockResolvedValue({ id: 9, content: 'key: draft', base_version_id: 6, base_snapshot_id: 1 })
     const wrapper = mountDetail()
     await flushPromises()
-    detailRoute.name = 'application-config-edit'
+    permissionState.configWrite = true
     await flushPromises()
     expect(wrapper.findComponent(ConfigContentEditor).props('modelValue')).toBe('key: draft')
-    detailRoute.name = 'application-config-detail'
+    permissionState.configWrite = false
     await flushPromises()
     expect(wrapper.findComponent(ConfigContentEditor).props('modelValue')).toBe('# 正式版本\nkey: published\n')
     wrapper.unmount()
@@ -307,12 +379,12 @@ describe('编辑页草稿恢复', () => {
     wrapper.unmount()
   })
 
-  it('草稿请求返回前切换到只读页，不回填草稿或暴露编辑操作', async () => {
+  it('草稿请求返回前失去写权限，不回填草稿或暴露编辑操作', async () => {
     let resolveDraft!: (draft: unknown) => void
     api.getDraft.mockImplementationOnce(() => new Promise(resolve => { resolveDraft = resolve }))
     const wrapper = mountDetail()
     await flushPromises()
-    detailRoute.name = 'application-config-detail'
+    permissionState.configWrite = false
     await flushPromises()
     resolveDraft({ id: 9, content: 'key: draft', base_version_id: 6, base_snapshot_id: 1 })
     await flushPromises()
@@ -521,7 +593,250 @@ describe('漂移确认', () => {
 })
 
 describe('列表同步', () => {
-  it('关联文件读取期间用户已输入搜索词时保留用户搜索', async () => {
+  it('高级搜索按回车查询正文并组合其他条件，折叠保留结果和输入', async () => {
+    sessionStorage.setItem('opspilot:app-config-list:7', JSON.stringify({
+      page: 3, page_size: 20, keyword: 'test', status: 'drifted',
+    }))
+    const wrapper = mount(ApplicationConfigList, {
+      global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } },
+    })
+    await flushPromises()
+    vi.useFakeTimers()
+    try {
+      const toggle = wrapper.get('button[aria-controls="config-advanced-search"]')
+      expect(toggle.text()).toContain('高级搜索')
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      const collapsedIcon = toggle.find('[data-icon="down"]').exists()
+      expect(wrapper.find('input[aria-label="搜索配置项"]').exists()).toBe(false)
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe('true')
+      const expandedIcon = toggle.find('[data-icon="up"]').exists()
+      const input = wrapper.get('input[aria-label="搜索配置项"]')
+      await input.trigger('compositionstart')
+      await input.setValue('配')
+      await input.trigger('keydown', { key: 'Enter', keyCode: 13, isComposing: true })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(api.searchConfigFiles).not.toHaveBeenCalled()
+      await input.trigger('compositionend')
+      await input.setValue(' FeatureFlag ')
+      await vi.advanceTimersByTimeAsync(350)
+      expect(api.searchConfigFiles).not.toHaveBeenCalled()
+      await input.trigger('keydown', { key: 'Enter', keyCode: 13 })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.searchConfigFiles).toHaveBeenCalledTimes(1)
+      expect(api.searchConfigFiles).toHaveBeenCalledWith(expect.objectContaining({
+        content_keyword: 'FeatureFlag', keyword: 'test', status: 'drifted', page: 1,
+      }))
+      expect(wrapper.get('.ant-table-tbody').text()).toContain('test-2.yaml')
+      expect(wrapper.get('.ant-table-tbody').text()).not.toContain('test-1.yaml')
+
+      wrapper.findComponent({ name: 'ATable' }).vm.$emit('change', { current: 2, pageSize: 20 }, {}, {})
+      expect(api.searchConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({ content_keyword: 'FeatureFlag', page: 2 }))
+      const cached = sessionStorage.getItem('opspilot:app-config-list:7')!
+      expect(cached).not.toContain('FeatureFlag')
+      expect(JSON.parse(cached).page).not.toBe(2)
+
+      await input.setValue('新草稿')
+      await toggle.trigger('click')
+      expect(toggle.attributes('aria-expanded')).toBe('false')
+      expect(wrapper.find('input[aria-label="搜索配置项"]').exists()).toBe(false)
+      expect(wrapper.get('.ant-table-tbody').text()).toContain('test-2.yaml')
+      expect(api.listConfigFiles).toHaveBeenCalledTimes(1)
+      expect(api.searchConfigFiles).toHaveBeenCalledTimes(2)
+
+      await toggle.trigger('click')
+      const reopened = wrapper.get('input[aria-label="搜索配置项"]')
+      expect(reopened.element).toHaveProperty('value', '新草稿')
+      expect(collapsedIcon).toBe(true)
+      expect(expandedIcon).toBe(true)
+      await reopened.setValue(' ')
+      expect(api.listConfigFiles).toHaveBeenCalledTimes(1)
+      await reopened.trigger('keydown', { key: 'Enter', keyCode: 13 })
+      expect(api.listConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: 'test', status: 'drifted', page: 1 }))
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('高级搜索点击清空立即恢复普通列表，忽略迟到的正文搜索结果', async () => {
+    let finish!: (value: { items: ReturnType<typeof file>[]; total: number }) => void
+    api.searchConfigFiles.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(ApplicationConfigList, {
+      global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } },
+    })
+    await flushPromises()
+    await wrapper.get('button[aria-controls="config-advanced-search"]').trigger('click')
+    const input = wrapper.get('input[aria-label="搜索配置项"]')
+    await input.setValue('旧条件')
+    await input.trigger('keydown', { key: 'Enter', keyCode: 13 })
+    expect(api.searchConfigFiles).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('#config-advanced-search .ant-input-clear-icon').trigger('click')
+    await flushPromises()
+    expect(input.element).toHaveProperty('value', '')
+    expect(api.listConfigFiles).toHaveBeenCalledTimes(2)
+    finish({ items: [file(3)], total: 1 })
+    await flushPromises()
+    expect(wrapper.get('.ant-table-tbody').text()).toContain('test-1.yaml')
+    expect(wrapper.get('.ant-table-tbody').text()).not.toContain('test-3.yaml')
+    wrapper.unmount()
+  })
+
+  it('高级搜索失败时清空结果，回车可重试同一关键词', async () => {
+    api.searchConfigFiles.mockRejectedValueOnce(new Error('搜索失败'))
+    const wrapper = mount(ApplicationConfigList, {
+      global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } },
+    })
+    await flushPromises()
+    await wrapper.get('button[aria-controls="config-advanced-search"]').trigger('click')
+    const input = wrapper.get('input[aria-label="搜索配置项"]')
+    await input.setValue('FeatureFlag')
+    await input.trigger('keydown', { key: 'Enter', keyCode: 13 })
+    await flushPromises()
+    expect(wrapper.get('.ant-table-tbody').text()).not.toContain('test-1.yaml')
+    await input.trigger('keydown', { key: 'Enter', keyCode: 13 })
+    await flushPromises()
+    expect(api.searchConfigFiles).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.ant-table-tbody').text()).toContain('test-2.yaml')
+    wrapper.unmount()
+  })
+
+  it('配置文件名进入编辑地址且列表不显示查看操作', async () => {
+    const wrapper = mount(ApplicationConfigList, { attachTo: document.body,
+      global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } },
+    })
+    await flushPromises()
+    expect(wrapper.find('.ant-table-tbody').text()).not.toContain('查看')
+    await wrapper.find('.file-name').trigger('click')
+    expect(routerActions.push).toHaveBeenCalledWith('/application-configs/1/edit')
+    wrapper.unmount()
+  })
+
+  it('只有读取权限时文件名仍可进入编辑地址且不显示空操作列', async () => {
+    permissionState.configWrite = false
+    const wrapper = mount(ApplicationConfigList, { attachTo: document.body,
+      global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } },
+    })
+    await flushPromises()
+    expect(wrapper.find('.ant-table-thead').text()).not.toContain('操作')
+    await wrapper.find('.file-name').trigger('click')
+    expect(routerActions.push).toHaveBeenCalledWith('/application-configs/1/edit')
+    wrapper.unmount()
+  })
+
+  it('同一用户返回列表时恢复已应用搜索、筛选、排序和页码', async () => {
+    const options = { global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } } }
+    const first = mount(ApplicationConfigList, options)
+    await flushPromises()
+    await first.find('.config-search input').setValue('acceptance')
+    first.findComponent({ name: 'AInput' }).vm.$emit('pressEnter')
+    const selects = first.findAllComponents({ name: 'ASelect' }).filter(select => select.classes().includes('config-filter'))
+    selects[0]!.vm.$emit('update:value', 2)
+    selects[0]!.vm.$emit('change', 2)
+    selects[1]!.vm.$emit('update:value', 'drifted')
+    selects[1]!.vm.$emit('change', 'drifted')
+    first.findComponent({ name: 'ATable' }).vm.$emit('change', { current: 1, pageSize: 50 }, {},
+      { field: 'last_synced_at', order: 'ascend' })
+    first.findComponent({ name: 'ATable' }).vm.$emit('change', { current: 3, pageSize: 50 }, {},
+      { field: 'last_synced_at', order: 'ascend' })
+    await flushPromises()
+    first.unmount()
+    api.listConfigFiles.mockClear()
+    const restored = mount(ApplicationConfigList, options)
+    await flushPromises()
+    expect(api.listConfigFiles).toHaveBeenCalledWith(expect.objectContaining({
+      keyword: 'acceptance', platform_instance_id: 2, status: 'drifted',
+      sort_by: 'last_synced_at', sort_order: 'asc', page: 3, page_size: 50,
+    }))
+    expect(restored.findComponent({ name: 'ATable' }).props('columns')
+      .find((column: { key: string }) => column.key === 'synced').sortOrder).toBe('ascend')
+    expect(restored.find('.config-search input').element).toHaveProperty('value', 'acceptance')
+    restored.unmount()
+  })
+
+  it('未按回车的搜索输入不随筛选或返回被提交', async () => {
+    const options = { global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } } }
+    const first = mount(ApplicationConfigList, options)
+    await flushPromises()
+    await first.find('.config-search input').setValue('pending')
+    const status = first.findAllComponents({ name: 'ASelect' }).find(select => select.classes().includes('config-filter') && select.props('placeholder') === '状态')!
+    status.vm.$emit('update:value', 'drifted')
+    status.vm.$emit('change', 'drifted')
+    await flushPromises()
+    expect(api.listConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: undefined, status: 'drifted' }))
+    first.unmount()
+    api.listConfigFiles.mockClear()
+    const restored = mount(ApplicationConfigList, options)
+    await flushPromises()
+    expect(restored.find('.config-search input').element).toHaveProperty('value', '')
+    expect(api.listConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: undefined, status: 'drifted' }))
+    restored.unmount()
+  })
+
+  it('关联深链接优先于缓存筛选，坏缓存和其他用户缓存不影响列表', async () => {
+    sessionStorage.setItem('opspilot:app-config-list:7', JSON.stringify({
+      page: 5, page_size: 50, keyword: 'old', platform_instance_id: 1, status: 'archived',
+    }))
+    detailRoute.query = { file_id: '2', related: 'app' }
+    const options = { global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } } }
+    const linked = mount(ApplicationConfigList, options)
+    await flushPromises()
+    expect(api.listConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({
+      file_id: 2, keyword: 'test-2.yaml', platform_instance_id: undefined, status: undefined, page: 1,
+    }))
+    linked.unmount()
+    detailRoute.query = {}
+    api.userId = 8
+    api.listConfigFiles.mockClear()
+    const otherUser = mount(ApplicationConfigList, options)
+    await flushPromises()
+    expect(api.listConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({
+      keyword: undefined, platform_instance_id: undefined, status: undefined, page: 1,
+    }))
+    otherUser.unmount()
+    sessionStorage.setItem('opspilot:app-config-list:8', '{bad json')
+    const malformed = mount(ApplicationConfigList, options)
+    await flushPromises()
+    expect(api.listConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, page_size: 20 }))
+    malformed.unmount()
+  })
+
+  it('关联深链接读取失败时清除缓存的旧文件精确筛选', async () => {
+    sessionStorage.setItem('opspilot:app-config-list:7', JSON.stringify({
+      page: 3, keyword: 'test-1.yaml', file_id: 1, file_name: 'test-1.yaml',
+    }))
+    detailRoute.query = { file_id: '999', related: 'app' }
+    api.getConfigFile.mockRejectedValueOnce(new Error('not found'))
+    const wrapper = mount(ApplicationConfigList, {
+      global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } },
+    })
+    await flushPromises()
+    expect(api.listConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({
+      file_id: undefined, keyword: undefined, page: 1,
+    }))
+    expect(routerActions.replace).toHaveBeenCalledWith({ path: '/application-configs' })
+    wrapper.unmount()
+  })
+
+  it('关联深链接读取失败时保留未提交的搜索输入', async () => {
+    detailRoute.query = { file_id: '999', related: 'app' }
+    let rejectFile!: (reason: Error) => void
+    api.getConfigFile.mockImplementationOnce(() => new Promise((_, reject) => { rejectFile = reject }))
+    const wrapper = mount(ApplicationConfigList, {
+      global: { stubs: { NewConfigDrawer: true, PlatformInstanceDrawer: true, DriftCompareDrawer: true } },
+    })
+    await wrapper.find('.config-search input').setValue('pending')
+    rejectFile(new Error('not found'))
+    await flushPromises()
+    expect(wrapper.find('.config-search input').element).toHaveProperty('value', 'pending')
+    expect(api.listConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({
+      file_id: undefined, keyword: undefined,
+    }))
+    wrapper.unmount()
+  })
+
+  it('关联文件读取期间用户输入但未提交搜索词时保留草稿', async () => {
     detailRoute.query = { file_id: '2', related: 'app' }
     let resolveFile!: (value: ReturnType<typeof file>) => void
     api.getConfigFile.mockImplementation(() => new Promise((resolve) => { resolveFile = resolve }))
@@ -532,7 +847,7 @@ describe('列表同步', () => {
     resolveFile(file(2))
     await flushPromises()
     expect(wrapper.find('.config-search input').element).toHaveProperty('value', 'custom')
-    expect(api.listConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: 'custom', file_id: undefined }))
+    expect(api.listConfigFiles).toHaveBeenLastCalledWith(expect.objectContaining({ keyword: undefined, file_id: undefined }))
     wrapper.unmount()
   })
 
@@ -665,10 +980,11 @@ describe('配置编辑器', () => {
     const wrapper = mount(ConfigContentEditor, { props: { format, modelValue: 'key: value', readonly } })
     const handle = wrapper.find('.config-editor-resize-handle')
     expect(handle.exists()).toBe(true)
+    expect(wrapper.find('.config-editor-frame').attributes('style')).toContain('height: 520px')
     await handle.trigger('pointerdown', { button: 0, clientY: 400 })
     window.dispatchEvent(new MouseEvent('pointermove', { clientY: 520 }))
     await flushPromises()
-    expect(wrapper.find('.config-editor-frame').attributes('style')).toContain('height: 480px')
+    expect(wrapper.find('.config-editor-frame').attributes('style')).toContain('height: 640px')
     window.dispatchEvent(new MouseEvent('pointermove', { clientY: 0 }))
     await flushPromises()
     expect(wrapper.find('.config-editor-frame').attributes('style')).toContain('height: 180px')

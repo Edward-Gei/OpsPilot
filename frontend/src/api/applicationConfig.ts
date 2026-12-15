@@ -175,6 +175,11 @@ export function listConfigFiles(params: ConfigFileQuery) {
   return request<PageResult<ConfigFileBrief>>({ url: `${prefix}/files`, method: 'get', params })
 }
 
+/** 正文搜索词可能包含配置值，只通过请求正文传递。 */
+export function searchConfigFiles(data: ConfigFileQuery & { content_keyword: string }) {
+  return request<PageResult<ConfigFileBrief>>({ url: `${prefix}/files/search`, method: 'post', data })
+}
+
 export function getConfigFile(id: number) {
   return request<ConfigFileBrief>({ url: `${prefix}/files/${id}`, method: 'get' })
 }

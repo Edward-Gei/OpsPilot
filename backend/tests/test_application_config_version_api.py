@@ -4,8 +4,10 @@ from datetime import datetime
 import pytest
 from sqlalchemy import delete, select
 
+from app import audit
 from app.core.security import encrypt_text
 from app.models.application_config import ConfigDraft, ConfigFile, ConfigTask, ConfigVersion
+from app.models.audit import AuditLog
 from app.models.auth import Permission, Role, RolePermission, UserRole
 from app.services import rbac_service
 
@@ -50,6 +52,82 @@ async def test_ops_member_self_approves(client, seed):
         f"/api/v1/application-configs/files/{file_id}/candidates/{version_id}/approve", headers=ops,
     )
     assert approved.json()["data"]["status"] == "approved"
+
+
+async def test_file_workflow_audit_identifies_file_and_candidate(client, seed, monkeypatch):
+    entries = []
+    monkeypatch.setattr(audit.audit_writer, "enqueue", entries.append)
+    file_id, admin, ops = await _created_file(client, seed)
+    path = f"/api/v1/application-configs/files/{file_id}"
+
+    saved = await client.put(f"{path}/draft", headers=admin, json={
+        "content": "db:\n  pool: 12\n  credential: secret-test-value\n",
+    })
+    assert saved.json()["code"] == 0
+    candidate = await client.post(f"{path}/candidates", headers=ops)
+    version_id = candidate.json()["data"]["id"]
+    approved = await client.post(f"{path}/candidates/{version_id}/approve", headers=ops)
+    assert approved.json()["code"] == 0
+    assert (await client.delete(f"{path}/draft", headers=ops)).json()["code"] == 0
+
+    by_action = {entry.action: entry for entry in entries if entry.module == "config"}
+    for action in ("draft.discard", "draft.save", "candidate.submit", "candidate.approve"):
+        assert by_action[action].target_name == "payment"
+        assert by_action[action].target_id == str(file_id)
+    for action in ("candidate.submit", "candidate.approve", "task.publish.create"):
+        assert by_action[action].target_name == "payment"
+        assert by_action[action].detail["version_id"] == version_id
+    assert by_action["draft.save"].detail["changes"] == [
+        {"path": "/db/credential", "operation": "added"},
+        {"path": "/db/password", "operation": "removed"},
+        {"path": "/db/pool", "operation": "modified"},
+    ]
+    assert "p@ss" not in str(by_action["draft.save"].detail)
+    assert "secret-test-value" not in str(by_action["draft.save"].detail)
+
+
+async def test_draft_audit_does_not_expose_sensitive_object_children(client, seed, monkeypatch):
+    entries = []
+    monkeypatch.setattr(audit.audit_writer, "enqueue", entries.append)
+    file_id, admin, _ops = await _created_file(client, seed)
+    path = f"/api/v1/application-configs/files/{file_id}/draft"
+    for child in ("private-child-before", "private-child-after"):
+        response = await client.put(path, headers=admin, json={
+            "content": f"db:\n  password:\n    {child}: private-value\n  pool: 10\n",
+        })
+        assert response.json()["code"] == 0
+    detail = entries[-1].detail
+    assert detail["changes"] == [{"path": "/db/password", "operation": "modified"}]
+    assert "private-" not in str(detail)
+
+
+async def test_historical_config_audit_resolves_current_name_and_existing_version(client, seed, db_factory):
+    file_id, admin, ops = await _created_file(client, seed)
+    response = await client.post(f"/api/v1/application-configs/files/{file_id}/candidates", headers=ops)
+    version = response.json()["data"]
+    async with db_factory() as session:
+        for row_id, target_type, target_id, action, detail in (
+            (1, "config_file", file_id, "candidate.submit", {"version_no": version["version_no"]}),
+            (2, "config_task", 100, "task.sync.complete", {"config_file_id": file_id}),
+            (3, "config_file", file_id + 100, "draft.save", None),
+            (4, "config_file", file_id, "candidate.submit", {"version_id": version["id"] + 100}),
+        ):
+            session.add(AuditLog(id=row_id, created_at=datetime.now(), module="config", action=action,
+                                 target_type=target_type, target_id=str(target_id), detail=detail))
+        await session.commit()
+
+    response = await client.get("/api/v1/audit/logs", headers=admin, params={"module": "config"})
+    entries = {row["id"]: row for row in response.json()["data"]["items"]}
+    assert entries[1]["target_name"] == entries[2]["target_name"] == "payment"
+    assert entries[1]["detail"]["target_name_is_current"] is True
+    assert entries[1]["detail"]["version_id"] == version["id"]
+    assert entries[2]["detail"]["target_name_is_current"] is True
+    assert entries[3]["target_name"] is None and entries[3]["detail"] is None
+    assert entries[4]["detail"]["version_id"] == version["id"] + 100
+    assert entries[4]["detail"]["version_unavailable"] is True
+    async with db_factory() as session:
+        stored = (await session.execute(select(AuditLog).where(AuditLog.id == 1))).scalar_one()
+        assert stored.target_name is None and stored.detail == {"version_no": version["version_no"]}
 
 
 

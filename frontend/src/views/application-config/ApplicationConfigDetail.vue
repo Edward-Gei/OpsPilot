@@ -13,11 +13,11 @@ const route = useRoute()
 const router = useRouter()
 const user = useUserStore()
 const fileId = computed(() => Number(route.params.id))
-const canWrite = computed(() => user.hasPerm('config:write'))
-const canEdit = computed(() => route.name === 'application-config-edit' && canWrite.value)
+const canEdit = computed(() => user.hasPerm('config:write'))
 const canDelete = computed(() => user.hasPerm('config:delete'))
 const canReadCmdb = computed(() => user.hasPerm('cmdb:read'))
 const canReadSecret = computed(() => user.hasPerm('secret:read'))
+const initialLoading = ref(true)
 const file = ref<api.ConfigFileBrief | null>(null)
 const versions = ref<api.ConfigVersion[]>([])
 const publishTasks = ref<api.ConfigTask[]>([])
@@ -34,7 +34,7 @@ const driftOpen = ref(false)
 const task = ref<api.ConfigTask | null>(null)
 const syncStarting = ref(false)
 const publishStartingId = ref<number | null>(null)
-const busy = ref(false)
+const busyAction = ref<'save' | 'submit' | null>(null)
 const previewOpen = ref(false)
 const previewVersion = ref<api.ConfigVersion | null>(null)
 const previewComparison = ref<api.ConfigVersionComparison | null>(null)
@@ -43,6 +43,7 @@ const metadataOpen = ref(false)
 const metadata = ref({ name: '', description: '', approval_role_id: 0, application_ids: [] as number[] })
 let timer: number | null = null
 let refreshTimer: number | null = null
+let fileGeneration = 0
 
 function stopPolling() {
   if (timer !== null) window.clearTimeout(timer)
@@ -68,25 +69,42 @@ function versionStatus(version: api.ConfigVersion) {
   return statusText(version.status)
 }
 async function load() {
+  const id = fileId.value
+  const generation = fileGeneration
+  const isCurrent = () => generation === fileGeneration && id === fileId.value
   if (refreshTimer !== null) window.clearTimeout(refreshTimer)
   const [detail, history, apps, tasks] = await Promise.all([
-    api.getConfigFile(fileId.value), api.listVersions(fileId.value),
-    api.listCmdbApplications(), api.listConfigFileTasks(fileId.value),
+    api.getConfigFile(id), api.listVersions(id), api.listCmdbApplications(), api.listConfigFileTasks(id),
   ])
+  if (!isCurrent()) return
   file.value = detail
   versions.value = history.items
   applications.value = apps.items
   publishTasks.value = tasks.items
-  if (detail.current_version_id && selectedVersion.value !== detail.current_version_id) await showVersion(detail.current_version_id)
+  if (detail.current_version_id && selectedVersion.value !== detail.current_version_id) {
+    const { content } = await api.getVersionContent(id, detail.current_version_id)
+    if (!isCurrent()) return
+    versionContent.value = content
+    selectedVersion.value = detail.current_version_id
+    activeTab.value = 'content'
+  }
   if (canEdit.value && detail.status === 'active' && !draftLoaded.value) await loadDraft(true)
-  if (tasks.items.some((item) => item.kind === 'publish' && ['queued', 'running'].includes(item.status))) {
+  if (isCurrent() && tasks.items.some((item) => item.kind === 'publish' && ['queued', 'running'].includes(item.status))) {
     refreshTimer = window.setTimeout(() => void load(), 2000)
   }
 }
-async function showVersion(id: number) {
-  versionContent.value = (await api.getVersionContent(fileId.value, id)).content
-  selectedVersion.value = id
-  activeTab.value = 'content'
+
+/** 只在进入或切换文件时显示整页加载罩，等待首屏正文和草稿。 */
+async function loadOnEntry() {
+  const generation = ++fileGeneration
+  initialLoading.value = true
+  try {
+    await load()
+  } catch {
+    // 请求失败由统一拦截器提示。
+  } finally {
+    if (generation === fileGeneration) initialLoading.value = false
+  }
 }
 async function viewVersion(version: api.ConfigVersion) {
   // 独立预览不切换页签，也不覆盖当前正文。
@@ -100,8 +118,9 @@ async function viewVersion(version: api.ConfigVersion) {
 async function loadDraft(existingOnly = false) {
   if (!canEdit.value || !file.value || file.value.status !== 'active') return
   const id = fileId.value
+  const generation = fileGeneration
   const draft = await api.getDraft(id)
-  if (id !== fileId.value || !canEdit.value || file.value?.status !== 'active') return
+  if (generation !== fileGeneration || id !== fileId.value || !canEdit.value || file.value?.status !== 'active') return
   // 自动恢复仅载入持久化草稿，刷新时保留正在编辑的内容。
   if (existingOnly && draft.id === null) return
   // TEXT 在缺少 secret:read 时只能完整替换，不将旧正文载入输入框。
@@ -111,12 +130,12 @@ async function loadDraft(existingOnly = false) {
   draftSaved.value = draft.id !== null
 }
 async function saveDraft() {
-  busy.value = true
+  busyAction.value = 'save'
   try { await api.saveDraft(fileId.value, draftContent.value); draftDirty.value = false; draftSaved.value = true; message.success('草稿已保存') }
-  finally { busy.value = false }
+  finally { busyAction.value = null }
 }
 async function submit() {
-  busy.value = true
+  busyAction.value = 'submit'
   try {
     if (draftDirty.value) await api.saveDraft(fileId.value, draftContent.value)
     await api.submitCandidate(fileId.value)
@@ -126,7 +145,7 @@ async function submit() {
     draftSaved.value = false
     await load()
     activeTab.value = 'versions'
-  } finally { busy.value = false }
+  } finally { busyAction.value = null }
 }
 async function discard() {
   await api.discardDraft(fileId.value)
@@ -180,9 +199,11 @@ async function remove() {
   message.success('本地管理记录已删除；外部配置未改变')
   void router.push('/application-configs')
 }
-onMounted(load)
-onBeforeUnmount(stopPolling)
+onMounted(loadOnEntry)
+onBeforeUnmount(() => { fileGeneration++; stopPolling() })
 watch(fileId, () => {
+  stopPolling()
+  file.value = null
   draftLoaded.value = false
   draftDirty.value = false
   draftSaved.value = false
@@ -191,7 +212,7 @@ watch(fileId, () => {
   previewOpen.value = false
   previewVersion.value = null
   previewComparison.value = null
-  void load()
+  void loadOnEntry()
 })
 watch(canEdit, (editing) => {
   if (editing) void load()
@@ -200,6 +221,7 @@ watch(canEdit, (editing) => {
 </script>
 
 <template>
+  <a-spin :spinning="initialLoading">
   <div v-if="file">
     <div class="op-hero op-hero--teal">
       <div class="op-hero-icon"><FileTextOutlined /></div>
@@ -211,7 +233,7 @@ watch(canEdit, (editing) => {
       <a-button class="op-btn-cyan" @click="router.push('/application-configs')"><ArrowLeftOutlined />返回列表</a-button>
       <a-button v-if="canEdit && file.status === 'active'" class="op-btn-green"
         :loading="syncStarting || (task?.kind === 'sync' && ['queued', 'running'].includes(task.status))"
-        :disabled="publishStartingId !== null || task?.status === 'queued' || task?.status === 'running'" @click="start('sync')"><CloudSyncOutlined />手动同步</a-button>
+        :disabled="publishStartingId !== null || task?.status === 'queued' || task?.status === 'running'" @click="start('sync')"><template #icon><CloudSyncOutlined /></template>手动同步</a-button>
       <a-button v-if="file.drift_status === 'drifted' || file.drift_status === 'remote_missing'" class="op-btn-orange" @click="driftOpen = true"><WarningOutlined />查看漂移</a-button>
       <a-button v-if="canEdit" class="op-btn-blue" @click="openMetadata"><EditOutlined />编辑信息</a-button>
       <a-popconfirm v-if="canEdit && canDelete && file.status === 'active'" title="归档后不可编辑或同步，外部内容不变。确认归档？" @confirm="archive"><a-button class="op-btn-purple"><InboxOutlined />归档</a-button></a-popconfirm>
@@ -245,8 +267,8 @@ watch(canEdit, (editing) => {
             :message="draftDirty ? '内容有修改，尚未保存' : '存在已保存草稿，尚未发布到远端'" />
           <ConfigContentEditor :model-value="draftContent" :format="file.content_format" :masked="!canReadSecret" :can-read-secret="canReadSecret"
             @update:model-value="draftContent = $event; draftDirty = true" />
-          <a-space class="draft-actions"><a-button class="op-btn-green" :loading="busy" @click="saveDraft"><SaveOutlined />保存草稿</a-button>
-            <a-button type="primary" :loading="busy" @click="submit"><SendOutlined />提交审批</a-button>
+          <a-space class="draft-actions"><a-button class="op-btn-green" :loading="busyAction === 'save'" :disabled="busyAction !== null && busyAction !== 'save'" @click="saveDraft"><template #icon><SaveOutlined /></template>保存草稿</a-button>
+            <a-button type="primary" :loading="busyAction === 'submit'" :disabled="busyAction !== null && busyAction !== 'submit'" @click="submit"><template #icon><SendOutlined /></template>提交审批</a-button>
             <a-popconfirm title="确认丢弃草稿？" @confirm="discard"><a-button class="op-btn-orange"><DeleteOutlined />丢弃草稿</a-button></a-popconfirm></a-space>
         </template>
       </a-tab-pane>
@@ -269,10 +291,10 @@ watch(canEdit, (editing) => {
             <template v-else-if="['submitted_at', 'approved_at', 'completed_at'].includes(column.key)">{{ record[column.key] ? new Date(record[column.key]).toLocaleString('zh-CN', { hour12: false }) : '—' }}</template>
             <template v-else-if="['role', 'submitter', 'approver', 'failure_reason'].includes(column.key)">{{ record[column.dataIndex] || '—' }}</template>
             <template v-else-if="column.key === 'actions'"><a-space size="small">
-              <a-button size="small" class="op-btn-cyan" :loading="viewingVersionId === record.id" @click="viewVersion(record as api.ConfigVersion)"><EyeOutlined />查看</a-button>
+              <a-button size="small" class="op-btn-cyan" :loading="viewingVersionId === record.id" @click="viewVersion(record as api.ConfigVersion)"><template #icon><EyeOutlined /></template>查看</a-button>
               <a-button v-if="canEdit && file?.status === 'active' && file.drift_status === 'clean' && (publishingVersion(record.id) || (record.status === 'approved' && publishTaskFor(record.id)?.status === 'failed'))" size="small" class="op-btn-orange"
                 :loading="publishingVersion(record.id)" :disabled="syncStarting || publishStartingId !== null || task?.status === 'queued' || task?.status === 'running'"
-                @click="start('publish', record.id)"><ReloadOutlined />重试发布</a-button>
+                @click="start('publish', record.id)"><template #icon><ReloadOutlined /></template>重试发布</a-button>
             </a-space></template>
           </template>
         </a-table>
@@ -292,9 +314,12 @@ watch(canEdit, (editing) => {
     </a-modal>
     <DriftCompareDrawer v-model:open="driftOpen" :file-id="fileId" :can-write="canEdit" @resolved="load" />
   </div>
+  <div v-else-if="initialLoading" class="detail-loading-placeholder" />
+  </a-spin>
 </template>
 
 <style scoped>
+.detail-loading-placeholder { min-height: 240px; }
 .config-title { min-width: 0; overflow-wrap: anywhere; }
 .detail-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
 .detail-summary { margin: 16px 0; }

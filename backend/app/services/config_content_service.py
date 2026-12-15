@@ -140,6 +140,67 @@ def redact_content(content: NormalizedContent, can_read_secret: bool) -> str:
     return _render_values(content, _redact_value(content.structured))
 
 
+def content_matches_keyword(content_format: str, raw: str, keyword: str, can_read_secret: bool) -> bool:
+    """按读取权限匹配正文，脱敏搜索不把遮罩或注释当作配置项。"""
+    if can_read_secret:
+        return keyword in raw.casefold()
+    if content_format == "text":
+        return False
+
+    def matches(value: Any) -> bool:
+        if isinstance(value, dict):
+            return any(keyword in key.casefold() or (not _is_sensitive_key(key) and matches(item))
+                       for key, item in value.items())
+        if isinstance(value, list):
+            return any(matches(item) for item in value)
+        if isinstance(value, str):
+            # 连接 URL 可能以 user:password@host 的形式携带凭据。
+            try:
+                parsed = urlsplit(value)
+            except ValueError:
+                return False
+            return (value != SECRET_PLACEHOLDER and parsed.username is None and not _is_sensitive_url(value)
+                    and keyword in value.casefold())
+        return keyword in json.dumps(value).casefold()
+
+    return matches(validate_and_normalize_content(content_format, raw).structured)
+
+
+def summarize_content_changes(before: NormalizedContent, after: NormalizedContent) -> dict:
+    """审计只记录变更路径和操作类型。数组以整个字段为单位，避免持久化正文。"""
+    changes: list[dict[str, str]] = []
+    missing = object()
+    truncated = False
+
+    def collect(old: Any, new: Any, path: str, *, sensitive: bool = False) -> None:
+        nonlocal truncated
+        if not sensitive and isinstance(old, dict) and isinstance(new, dict):
+            for key in sorted(old.keys() | new.keys()):
+                part = key.replace("~", "~0").replace("/", "~1")
+                collect(old.get(key, missing), new.get(key, missing), f"{path}/{part}",
+                        sensitive=_is_sensitive_key(key))
+                if truncated:
+                    break
+            return
+        if old is missing:
+            operation = "added"
+        elif new is missing:
+            operation = "removed"
+        elif json.dumps(old, sort_keys=True) != json.dumps(new, sort_keys=True):
+            operation = "modified"
+        else:
+            return
+        if len(changes) == 50:
+            truncated = True
+            return
+        changes.append({"path": path if len(path) <= 200 else path[:199] + "…", "operation": operation})
+
+    content_changed = before.text != after.text
+    if content_changed and after.format != "text":
+        collect(before.structured, after.structured, "")
+    return {"content_changed": content_changed, "changes": changes, "changes_truncated": truncated}
+
+
 def merge_redacted_update(
     baseline: NormalizedContent,
     content_format: str,

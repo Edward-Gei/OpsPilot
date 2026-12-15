@@ -1,6 +1,7 @@
 """应用配置的本地元数据、草稿基线与引用校验服务。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import hashlib
 from dataclasses import dataclass
@@ -36,8 +37,10 @@ from app.models.cmdb import Application
 from app.models.job import Credential
 from app.services import notify_service
 from app.services.config_content_service import (
+    content_matches_keyword,
     merge_redacted_update,
     redact_content,
+    summarize_content_changes,
     validate_and_normalize_content,
 )
 from app.services.credential_service import get_credential_or_404
@@ -243,6 +246,8 @@ async def list_config_files(
     status: str | None = None,
     sort_by: str | None = None,
     sort_order: str = "desc",
+    content_keyword: str | None = None,
+    can_read_secret: bool = False,
 ) -> tuple[list[ConfigFile], int]:
     query = select(ConfigFile)
     if file_id is not None:
@@ -313,13 +318,56 @@ async def list_config_files(
             query = query.where(ConfigFile.drift_status == "clean", ConfigFile.current_version_id.is_not(None))
         else:
             query = query.where(ConfigFile.drift_status == status)
-    total = (await session.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
+    count_query = select(func.count()).select_from(query.subquery())
     # 未同步记录始终置后，相同时间按 ID 排序，确保跨页顺序稳定。
     if sort_by == "last_synced_at":
         order = ConfigFile.last_synced_at.asc() if sort_order == "asc" else ConfigFile.last_synced_at.desc()
         query = query.order_by(ConfigFile.last_synced_at.is_(None), order)
-    rows = await session.execute(query.order_by(ConfigFile.id.desc()).offset((page - 1) * page_size).limit(page_size))
+    query = query.order_by(ConfigFile.id.desc())
+    offset = (page - 1) * page_size
+    if content_keyword is not None:
+        return await _search_current_contents(session, query, content_keyword.casefold(), can_read_secret, offset, page_size)
+    total = (await session.execute(count_query)).scalar_one()
+    rows = await session.execute(query.offset(offset).limit(page_size))
     return list(rows.scalars()), total
+
+
+async def _search_current_contents(session: AsyncSession, query, keyword: str, can_read_secret: bool,
+                                   offset: int, limit: int) -> tuple[list[ConfigFile], int]:
+    """按列表顺序逐批搜索当前正式版本，只保留本页匹配记录。"""
+    query = query.join(ConfigVersion, and_(ConfigVersion.id == ConfigFile.current_version_id,
+                                         ConfigVersion.config_file_id == ConfigFile.id)).where(
+        ConfigVersion.status == ConfigVersionStatus.PUBLISHED.value,
+    ).add_columns(ConfigVersion.content_enc)
+    if not can_read_secret:
+        query = query.where(ConfigFile.content_format != "text")
+    matches = []
+    total = 0
+    streamed = await session.stream(query.execution_options(yield_per=32))
+    try:
+        async for batch in streamed.partitions():
+            contents = [(config_file.content_format, encrypted) for config_file, encrypted in batch]
+            # 解密和解析 YAML 属于同步计算，按批移出 API 的事件循环。
+            matched = await asyncio.to_thread(_match_content_batch, contents, keyword, can_read_secret)
+            for index in matched:
+                if total >= offset and len(matches) < limit:
+                    matches.append(batch[index][0])
+                total += 1
+    finally:
+        await streamed.close()
+    return matches, total
+
+
+def _match_content_batch(contents: list[tuple[str, str]], keyword: str, can_read_secret: bool) -> list[int]:
+    matches = []
+    for index, (content_format, encrypted) in enumerate(contents):
+        try:
+            if content_matches_keyword(content_format, decrypt_text(encrypted), keyword, can_read_secret):
+                matches.append(index)
+        except (RuntimeError, ValueError, RecursionError):
+            # 损坏的旧正文不应阻断其他配置的检索。
+            continue
+    return matches
 
 
 async def get_config_file(session: AsyncSession, file_id: int) -> ConfigFile:
@@ -508,13 +556,13 @@ def _normalize_base_url(base_url: str) -> str:
     return base_url.strip().rstrip("/")
 
 
-async def get_or_create_draft(session: AsyncSession, file_id: int, actor_id: int) -> ConfigDraft:
+async def get_or_create_draft(session: AsyncSession, config_file: ConfigFile, actor_id: int) -> ConfigDraft:
     """按当前正式基线建立唯一草稿；首次未发布文件延用创建时的草稿。"""
-    config_file = await get_config_file(session, file_id)
+    file_id = config_file.id
     if config_file.status != ConfigFileStatus.ACTIVE.value:
         raise Errors.rejected("已归档配置文件不可编辑")
     draft = (await session.execute(
-        select(ConfigDraft).where(ConfigDraft.config_file_id == file_id)
+        select(ConfigDraft).where(ConfigDraft.config_file_id == file_id).with_for_update()
     )).scalar_one_or_none()
     if draft is not None:
         return draft
@@ -538,9 +586,13 @@ async def save_draft(
     *,
     actor_id: int,
     can_read_secret: bool,
-) -> ConfigDraft:
-    config_file = await get_config_file(session, file_id)
-    draft = await get_or_create_draft(session, file_id, actor_id)
+) -> tuple[ConfigFile, dict]:
+    """从实际落库的前后草稿生成审计摘要，保留占位符合并后的真实结果。"""
+    # 文件行覆盖首次创建草稿的场景，草稿行用当前读取得最近一次保存。
+    config_file = await session.get(ConfigFile, file_id, with_for_update=True)
+    if config_file is None:
+        raise Errors.not_found("配置文件不存在")
+    draft = await get_or_create_draft(session, config_file, actor_id)
     try:
         current = validate_and_normalize_content(config_file.content_format, decrypt_text(draft.content_enc))
         content = (
@@ -552,12 +604,13 @@ async def save_draft(
     draft.content_enc = encrypt_text(content.text)
     draft.updated_by = actor_id
     await session.flush()
-    return draft
+    return config_file, summarize_content_changes(current, content)
 
 
-async def discard_draft(session: AsyncSession, file_id: int) -> None:
-    await get_config_file(session, file_id)
+async def discard_draft(session: AsyncSession, file_id: int) -> ConfigFile:
+    config_file = await get_config_file(session, file_id)
     await session.execute(delete(ConfigDraft).where(ConfigDraft.config_file_id == file_id))
+    return config_file
 
 
 async def draft_to_dict(session: AsyncSession, file_id: int, actor_id: int, can_read_secret: bool) -> dict:

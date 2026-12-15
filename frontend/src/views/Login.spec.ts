@@ -63,6 +63,7 @@ async function openLogin(component: () => Promise<RouteComponent>) {
   wrapper = shallowMount(Login, { global: {
     plugins: [createPinia(), router], renderStubDefaultSlot: true,
     stubs: {
+      AuthLayout: false,
       AForm: { template: '<form @submit.prevent="$emit(\'finish\')"><slot /></form>' },
       AFormItem: { template: '<label><slot /></label>' },
       AInput: input, AInputPassword: input, ASpin: true,
@@ -80,6 +81,44 @@ async function submitPassword(current: NonNullable<typeof wrapper>) {
   await current.find('form').trigger('submit')
   await flushPromises()
 }
+
+it('桌面端自动静音循环播放闪电视频，播放失败或减少动态效果时显示静帧', async () => {
+  const preference = new EventTarget() as EventTarget & { matches: boolean }
+  preference.matches = true
+  vi.stubGlobal('matchMedia', vi.fn(() => preference))
+  const { wrapper } = await openLogin(async () => ({ template: '<div>工作台</div>' }))
+
+  const video = wrapper.get<HTMLVideoElement>('.brand video')
+  expect(video.attributes('src')).toContain('login-lightning-motion.mp4')
+  expect(video.element.autoplay).toBe(true)
+  expect(video.element.muted).toBe(true)
+  expect(video.element.loop).toBe(true)
+  expect(video.element.playsInline).toBe(true)
+  expect(video.element.controls).toBe(false)
+
+  expect(video.classes()).not.toContain('is-playing')
+  await video.trigger('playing')
+  expect(video.classes()).toContain('is-playing')
+  await video.trigger('error')
+  expect(video.classes()).not.toContain('is-playing')
+  expect(wrapper.get('.brand img').attributes('src')).toContain('login-lightning-poster')
+
+  const visibility = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await flushPromises()
+  expect(wrapper.find('.brand video').exists()).toBe(false)
+
+  visibility.mockReturnValue(false)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await flushPromises()
+  expect(wrapper.get('.brand video').classes()).not.toContain('is-playing')
+
+  preference.matches = false
+  preference.dispatchEvent(new Event('change'))
+  await flushPromises()
+  expect(wrapper.find('.brand video').exists()).toBe(false)
+  expect(wrapper.get('.brand img').attributes('src')).toContain('login-lightning-poster')
+})
 
 it('目标页面加载完成前保持登录处理中，导航完成后才提示成功', async () => {
   const page = deferred<RouteComponent>()
