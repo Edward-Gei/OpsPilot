@@ -27,6 +27,7 @@ export interface HostItem {
 export type AppProjectType = 'frontend' | 'backend'
 export type AppBusinessLine = 'mitrade' | 'tradingkey'
 export type AppServiceLevel = '核心服务' | '一般服务'
+export type AppConfigMountType = 'nacos' | 'server_local' | 'gitlab'
 
 export interface AppItem {
   id: number
@@ -41,6 +42,7 @@ export interface AppItem {
   ops_owner: string | null
   dev_owner: string | null
   repo_url: string | null
+  config_mount_type: AppConfigMountType | null
   service_port: string | null
   cpu_quota: string | null
   mem_quota: string | null
@@ -199,7 +201,7 @@ export interface AppQuery {
   service_level?: AppServiceLevel
   sort_by?: 'name' | 'language' | 'deploy_type' | 'project_type' | 'host_count' | 'business_line'
     | 'system_name' | 'service_level' | 'ops_owner' | 'dev_owner' | 'service_port'
-    | 'cpu_quota' | 'mem_quota' | 'description' | 'created_at'
+    | 'config_mount_type' | 'cpu_quota' | 'mem_quota' | 'description' | 'created_at'
   sort_order?: 'asc' | 'desc'
 }
 
@@ -232,6 +234,7 @@ export function createApp(data: {
   ops_owner?: string
   dev_owner?: string
   repo_url?: string
+  config_mount_type?: AppConfigMountType
   service_port?: string
   cpu_quota?: string
   mem_quota?: string
@@ -257,6 +260,7 @@ export function updateApp(
     ops_owner?: string
     dev_owner?: string
     repo_url?: string
+    config_mount_type?: AppConfigMountType
     service_port?: string
     cpu_quota?: string
     mem_quota?: string

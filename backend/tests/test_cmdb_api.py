@@ -791,6 +791,57 @@ class TestAppCrud:
             )
             assert [item["id"] for item in result.json()["data"]["items"]] == [app_id]
 
+    async def test_app_config_mount_type_crud_search_and_export(self, client):
+        """配置挂载方式支持枚举校验、列表详情返回、关键词搜索和导出。"""
+        headers = auth_header(await login_for_tokens(client, "ops1"))
+        created = await client.post(
+            "/api/v1/cmdb/apps",
+            json={
+                "name": "配置来源应用", "deploy_type": "docker",
+                "config_mount_type": "server_local", "host_ids": [],
+            },
+            headers=headers,
+        )
+        assert created.json()["code"] == 0
+        app_id = created.json()["data"]["id"]
+
+        listed = await client.get(
+            "/api/v1/cmdb/apps", params={"keyword": "服务器本地"}, headers=headers,
+        )
+        assert [item["id"] for item in listed.json()["data"]["items"]] == [app_id]
+        detail = (await client.get(f"/api/v1/cmdb/apps/{app_id}", headers=headers)).json()["data"]
+        assert detail["config_mount_type"] == "server_local"
+
+        updated = await client.put(
+            f"/api/v1/cmdb/apps/{app_id}",
+            json={
+                "name": "配置来源应用", "deploy_type": "docker",
+                "config_mount_type": "gitlab", "host_ids": [],
+            },
+            headers=headers,
+        )
+        assert updated.json()["code"] == 0
+        detail = (await client.get(f"/api/v1/cmdb/apps/{app_id}", headers=headers)).json()["data"]
+        assert detail["config_mount_type"] == "gitlab"
+
+        invalid = await client.post(
+            "/api/v1/cmdb/apps",
+            json={
+                "name": "非法配置来源", "deploy_type": "shell",
+                "config_mount_type": "manual", "host_ids": [],
+            },
+            headers=headers,
+        )
+        assert invalid.json()["code"] == 40001
+
+        exported = await client.get("/api/v1/cmdb/apps/export", headers=headers)
+        assert exported.status_code == 200
+        ws = load_workbook(BytesIO(exported.content)).active
+        headers_row = [cell.value for cell in ws[1]]
+        rows = list(ws.iter_rows(min_row=2, values_only=True))
+        row = next(row for row in rows if row[headers_row.index("应用名")] == "配置来源应用")
+        assert row[headers_row.index("配置挂载方式")] == "gitlab仓库"
+
     async def test_app_business_metadata_rejects_invalid_enums(self, client):
         """业务线和服务级别拒绝未定义的枚举值。"""
         headers = auth_header(await login_for_tokens(client, "ops1"))

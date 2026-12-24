@@ -52,6 +52,7 @@ class AppUpsertRequest(BaseModel):
     ops_owner: str | None = Field(default=None, max_length=64)
     dev_owner: str | None = Field(default=None, max_length=64)
     repo_url: str | None = Field(default=None, max_length=255)
+    config_mount_type: Literal["nacos", "server_local", "gitlab"] | None = None
     service_port: str | None = Field(default=None, max_length=64)
     cpu_quota: str | None = Field(default=None, max_length=64)
     mem_quota: str | None = Field(default=None, max_length=64)

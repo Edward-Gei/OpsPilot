@@ -53,6 +53,12 @@ const serviceLevelText: Record<string, { text: string; color: string }> = {
   一般服务: { text: '一般服务', color: 'default' },
 }
 const serviceLevelOptions = Object.entries(serviceLevelText).map(([value, v]) => ({ label: v.text, value }))
+const configMountText: Record<cmdbApi.AppConfigMountType, { text: string; color: string }> = {
+  nacos: { text: 'nacos', color: 'blue' },
+  gitlab: { text: 'gitlab仓库', color: 'purple' },
+  server_local: { text: '服务器本地', color: 'green' },
+}
+const configMountOptions = Object.entries(configMountText).map(([value, v]) => ({ label: v.text, value }))
 
 // ---------- 列表 ----------
 const loading = ref(false)
@@ -86,6 +92,7 @@ const columns = ref(makeResizable([
   { title: '所属业务线', dataIndex: 'business_line', key: 'business_line', width: 110, sorter: true },
   { title: '所属系统', dataIndex: 'system_name', key: 'system_name', width: 130, ellipsis: true, sorter: true },
   { title: '服务级别', dataIndex: 'service_level', key: 'service_level', width: 100, sorter: true },
+  { title: '配置挂载方式', dataIndex: 'config_mount_type', key: 'config_mount_type', width: 125, sorter: true },
   { title: '运维负责人', dataIndex: 'ops_owner', key: 'ops_owner', width: 110, ellipsis: true, sorter: true },
   { title: '开发负责人', dataIndex: 'dev_owner', key: 'dev_owner', width: 110, ellipsis: true, sorter: true },
   { title: '服务端口', dataIndex: 'service_port', key: 'service_port', width: 100, ellipsis: true, sorter: true },
@@ -274,6 +281,7 @@ const editForm = reactive<{
   ops_owner: string
   dev_owner: string
   repo_url: string
+  config_mount_type: cmdbApi.AppConfigMountType | undefined
   service_port: string
   cpu_quota: string
   mem_quota: string
@@ -289,6 +297,7 @@ const editForm = reactive<{
   ops_owner: '',
   dev_owner: '',
   repo_url: '',
+  config_mount_type: undefined,
   service_port: '',
   cpu_quota: '',
   mem_quota: '',
@@ -353,6 +362,7 @@ async function openCreate() {
   Object.assign(editForm, {
     name: '', language: '', deploy_type: 'shell', project_type: 'frontend', business_line: 'mitrade',
     system_name: '', service_level: '核心服务', ops_owner: '', dev_owner: '', repo_url: '',
+    config_mount_type: undefined,
     service_port: '', cpu_quota: '', mem_quota: '', description: '',
   })
   targetKeys.value = []
@@ -395,6 +405,7 @@ async function openEdit(row: cmdbApi.AppItem) {
     ops_owner: row.ops_owner || '',
     dev_owner: row.dev_owner || '',
     repo_url: row.repo_url || '',
+    config_mount_type: row.config_mount_type || undefined,
     service_port: row.service_port || '',
     cpu_quota: row.cpu_quota || '',
     mem_quota: row.mem_quota || '',
@@ -459,6 +470,7 @@ async function onSubmitEdit() {
       ops_owner: editForm.ops_owner || undefined,
       dev_owner: editForm.dev_owner || undefined,
       repo_url: editForm.repo_url || undefined,
+      config_mount_type: editForm.config_mount_type || undefined,
       service_port: editForm.service_port || undefined,
       cpu_quota: editForm.cpu_quota || undefined,
       mem_quota: editForm.mem_quota || undefined,
@@ -701,6 +713,12 @@ onMounted(() => {
             {{ serviceLevelText[record.service_level]?.text || record.service_level }}
           </a-tag>
         </template>
+        <template v-else-if="column.key === 'config_mount_type'">
+          <a-tag v-if="record.config_mount_type" :color="configMountText[record.config_mount_type]?.color">
+            {{ configMountText[record.config_mount_type]?.text || record.config_mount_type }}
+          </a-tag>
+          <span v-else>—</span>
+        </template>
         <template v-else-if="['system_name', 'ops_owner', 'dev_owner', 'service_port', 'cpu_quota', 'mem_quota'].includes(column.key)">
           {{ record[column.key] || '—' }}
         </template>
@@ -760,9 +778,14 @@ onMounted(() => {
               <a-select v-model:value="editForm.service_level" :options="serviceLevelOptions" />
             </a-form-item>
           </div>
-          <a-form-item label="服务端口">
-            <a-input v-model:value="editForm.service_port" placeholder="如 8080" />
-          </a-form-item>
+          <div class="form-row">
+            <a-form-item label="服务端口" class="form-col">
+              <a-input v-model:value="editForm.service_port" placeholder="如 8080" />
+            </a-form-item>
+            <a-form-item label="配置挂载方式" class="form-col">
+              <a-select v-model:value="editForm.config_mount_type" data-testid="app-config-mount" :options="configMountOptions" allow-clear placeholder="请选择配置来源" />
+            </a-form-item>
+          </div>
           <a-form-item label="说明">
             <a-textarea v-model:value="editForm.description" :rows="2" />
           </a-form-item>
@@ -860,6 +883,12 @@ onMounted(() => {
               <a-tag :color="serviceLevelText[detail.service_level]?.color">
                 {{ serviceLevelText[detail.service_level]?.text || detail.service_level }}
               </a-tag>
+            </a-descriptions-item>
+            <a-descriptions-item label="配置挂载方式">
+              <a-tag v-if="detail.config_mount_type" :color="configMountText[detail.config_mount_type]?.color">
+                {{ configMountText[detail.config_mount_type]?.text || detail.config_mount_type }}
+              </a-tag>
+              <span v-else>—</span>
             </a-descriptions-item>
             <a-descriptions-item label="运维负责人">{{ detail.ops_owner || '—' }}</a-descriptions-item>
             <a-descriptions-item label="开发负责人">{{ detail.dev_owner || '—' }}</a-descriptions-item>

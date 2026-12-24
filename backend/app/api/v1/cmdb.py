@@ -76,6 +76,7 @@ def _app_brief(a, stats: dict | None = None) -> dict:
         "ops_owner": a.ops_owner,
         "dev_owner": a.dev_owner,
         "repo_url": a.repo_url,
+        "config_mount_type": a.config_mount_type,
         "service_port": a.service_port,
         "cpu_quota": a.cpu_quota,
         "mem_quota": a.mem_quota,
@@ -304,7 +305,7 @@ async def list_apps(
     service_level: Literal["核心服务", "一般服务"] | None = None,
     sort_by: Literal[
         "name", "language", "deploy_type", "project_type", "host_count", "business_line",
-        "system_name", "service_level", "ops_owner", "dev_owner", "service_port",
+        "system_name", "service_level", "ops_owner", "dev_owner", "config_mount_type", "service_port",
         "cpu_quota", "mem_quota", "description", "created_at",
     ] | None = None,
     sort_order: Literal["asc", "desc"] | None = None,
