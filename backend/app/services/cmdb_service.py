@@ -266,6 +266,7 @@ async def list_apps(
         "service_level": Application.service_level,
         "ops_owner": Application.ops_owner,
         "dev_owner": Application.dev_owner,
+        "config_mount_type": Application.config_mount_type,
         "service_port": Application.service_port,
         "cpu_quota": Application.cpu_quota,
         "mem_quota": Application.mem_quota,
@@ -310,7 +311,8 @@ def _app_filter_query(
             Application.name, Application.language,
             Application.business_line, Application.system_name, Application.service_level,
             Application.ops_owner, Application.dev_owner, Application.service_port,
-            Application.cpu_quota, Application.mem_quota, Application.description,
+            Application.cpu_quota, Application.mem_quota, Application.config_mount_type,
+            Application.description,
         )
         matches = [column.like(like) for column in columns]
         if not name_only:
@@ -322,6 +324,16 @@ def _app_filter_query(
                 Application.deploy_type == value if value in ("shell", "docker", "k8s")
                 else Application.project_type == value
                 for value, label in labels.items() if keyword.lower() in label.lower()
+            )
+            config_mount_labels = {
+                "nacos": "nacos",
+                "server_local": "服务器本地配置",
+                "gitlab": "gitlab仓库",
+            }
+            matches.extend(
+                Application.config_mount_type == value
+                for value, label in config_mount_labels.items()
+                if keyword.lower() in label.lower()
             )
         query = query.where(or_(*matches))
     if language:

@@ -28,7 +28,7 @@ vi.mock('vue-router', () => ({
 const app = {
   id: 7, name: '订单应用', description: null, language: 'Go', deploy_type: 'shell',
   project_type: 'backend', business_line: 'mitrade', system_name: null, service_level: '核心服务',
-  ops_owner: null, dev_owner: null, repo_url: null, service_port: '8080', cpu_quota: null,
+  ops_owner: null, dev_owner: null, repo_url: null, config_mount_type: 'nacos', service_port: '8080', cpu_quota: null,
   mem_quota: null, host_count: 0, host_ips: [], created_at: null,
 }
 
@@ -96,6 +96,62 @@ it('新建应用可选三类跨模块关联并随主机一次创建', async () =
   expect(api.createApp).toHaveBeenCalledWith(expect.objectContaining({
     name: '新应用', host_ids: [], config_file_ids: [11], ticket_template_ids: [13], database_instance_ids: [31],
   }))
+  wrapper.unmount()
+})
+
+it('新建应用选择 gitlab 仓库后提交配置挂载值', async () => {
+  const wrapper = mount(AppList, { attachTo: document.body })
+  await flushPromises()
+  ;[...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('新建应用'))!.click()
+  await flushPromises()
+  await new DOMWrapper(document.querySelector<HTMLInputElement>('input[placeholder="如 订单服务"]')!).setValue('GitLab配置应用')
+
+  const mountSelect = document.querySelector<HTMLElement>('[data-testid="app-config-mount"]')!
+  mountSelect.querySelector<HTMLElement>('.ant-select-selector')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  await flushPromises()
+  ;[...document.querySelectorAll<HTMLElement>('.ant-select-item-option')].find(item => item.textContent?.includes('gitlab仓库'))!.click()
+  await flushPromises()
+  ;[...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('下一步'))!.click()
+  await flushPromises()
+  document.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click()
+  await flushPromises()
+
+  expect(api.createApp).toHaveBeenCalledWith(expect.objectContaining({
+    name: 'GitLab配置应用', config_mount_type: 'gitlab', host_ids: [],
+  }))
+  wrapper.unmount()
+})
+
+it('编辑应用选择服务器本地配置并支持清空配置挂载值', async () => {
+  const wrapper = mount(AppList, { attachTo: document.body })
+  await flushPromises()
+  ;[...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('编辑'))!.click()
+  await flushPromises()
+
+  let mountSelect = document.querySelector<HTMLElement>('[data-testid="app-config-mount"]')!
+  mountSelect.querySelector<HTMLElement>('.ant-select-selector')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  await flushPromises()
+  ;[...document.querySelectorAll<HTMLElement>('.ant-select-item-option')].find(item => item.textContent?.includes('服务器本地配置'))!.click()
+  await flushPromises()
+  ;[...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('下一步'))!.click()
+  await flushPromises()
+  document.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click()
+  await flushPromises()
+  expect(api.updateApp).toHaveBeenCalledWith(7, expect.objectContaining({ config_mount_type: 'server_local' }))
+
+  api.getApp.mockResolvedValue({
+    ...app, config_mount_type: 'server_local', hosts: [], config_files: [], ticket_templates: [], database_instances: [],
+  })
+  ;[...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('编辑'))!.click()
+  await flushPromises()
+  mountSelect = document.querySelector<HTMLElement>('[data-testid="app-config-mount"]')!
+  mountSelect.querySelector<HTMLElement>('.ant-select-clear')!.click()
+  await flushPromises()
+  ;[...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('下一步'))!.click()
+  await flushPromises()
+  document.querySelector<HTMLButtonElement>('.ant-modal-footer .ant-btn-primary')!.click()
+  await flushPromises()
+  expect(api.updateApp.mock.calls[1]![1]).toHaveProperty('config_mount_type', undefined)
   wrapper.unmount()
 })
 
@@ -398,6 +454,8 @@ it('应用详情展示关联配置文件元信息', async () => {
   expect(document.body.textContent).toContain('common.yaml')
   expect(document.body.textContent).toContain('生产 Nacos')
   expect(document.body.textContent).toContain('DEFAULT_GROUP')
+  expect(document.body.textContent).toContain('配置挂载方式')
+  expect(document.body.textContent).toContain('nacos')
   wrapper.unmount()
 })
 
@@ -406,7 +464,8 @@ it('每个非操作列表头均有排序入口，服务端口排序传给后端'
   await flushPromises()
   const headers = [...document.querySelectorAll<HTMLElement>('.ant-table-thead th')]
     .filter((header) => header.textContent?.trim() && header.textContent.trim() !== '操作')
-  expect(headers).toHaveLength(15)
+  expect(headers).toHaveLength(16)
+  expect(headers.map((header) => header.textContent?.trim())).toContain('配置挂载方式')
   expect(headers.every((header) => !!header.querySelector('.ant-table-column-sorter'))).toBe(true)
   headers.find((header) => header.textContent?.includes('服务端口'))!
     .querySelector<HTMLElement>('.ant-table-column-sorters')!.click()

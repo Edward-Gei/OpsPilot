@@ -67,6 +67,10 @@ class Application(Base):
     ops_owner: Mapped[str | None] = mapped_column(String(64), comment="运维负责人")
     dev_owner: Mapped[str | None] = mapped_column(String(64), comment="开发负责人")
     repo_url: Mapped[str | None] = mapped_column(String(255), comment="代码仓库地址")
+    # 记录应用运行时读取配置的来源，保持可空以兼容历史应用台账。
+    config_mount_type: Mapped[str | None] = mapped_column(
+        String(16), comment="配置挂载方式：nacos/server_local/gitlab"
+    )
     service_port: Mapped[str | None] = mapped_column(String(64), comment="服务端口")
     cpu_quota: Mapped[str | None] = mapped_column(String(64), comment="CPU 配额")
     mem_quota: Mapped[str | None] = mapped_column(String(64), comment="MEM 配额")
